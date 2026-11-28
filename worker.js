@@ -45,6 +45,7 @@ const FRAME_RULES = {
 };
 
 const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS z_consent (tg TEXT PRIMARY KEY, version TEXT NOT NULL, accepted_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS z_xp (tg TEXT PRIMARY KEY, xp INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS z_ach (tg TEXT NOT NULL, ach TEXT NOT NULL, unlocked_at INTEGER, PRIMARY KEY (tg, ach))`,
   `CREATE TABLE IF NOT EXISTS z_players (
@@ -203,6 +204,14 @@ function scorePick(tier, m, p) {
   return p.boost ? pts * 2 : pts;
 }
 
+// ---------- terms & consent ----------
+const TERMS_VERSION = "2026-11-v1";
+async function acceptConsent(env, user, body) {
+  if (body.version !== TERMS_VERSION) return fail("bad_version");
+  await env.DB.prepare("INSERT OR REPLACE INTO z_consent (tg,version,accepted_at) VALUES (?,?,?)").bind(user.id, TERMS_VERSION, now()).run();
+  return json({ ok: true });
+}
+
 // ---------- rules helpers ----------
 const xpForLevel = (n) => {
   if (n <= 1) return 0;
@@ -316,10 +325,14 @@ async function me(env, user) {
     id, name: a.name, unlocked: got.has(id),
     progress: id === "legend" ? Math.max(legend.first, legend.points) : Math.min(1, a.value(stats) / a.goal),
   }));
-  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame }, access: acc, name_locked_days: days, frames: awards, level: levelFromXp(xp), achievements, legend, paid_open: env.PAID_OPEN === "1" });
+  const consRow = await env.DB.prepare("SELECT version FROM z_consent WHERE tg=?").bind(user.id).first();
+  const consent_ok = !!consRow && consRow.version === TERMS_VERSION;
+  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame }, access: acc, name_locked_days: days, frames: awards, level: levelFromXp(xp), achievements, legend, paid_open: env.PAID_OPEN === "1", consent_ok });
 }
 
 async function saveProfile(env, user, body) {
+  const cons = await env.DB.prepare("SELECT version FROM z_consent WHERE tg=?").bind(user.id).first();
+  if (!cons || cons.version !== TERMS_VERSION) return fail("consent_required", 403);
   const acc = await access(env, user.id);
   const cur = await env.DB.prepare("SELECT * FROM z_players WHERE tg=?").bind(user.id).first();
   const t = now();
@@ -602,9 +615,59 @@ async function adminFetchResults(env, q) {
 }
 
 // ---------- router ----------
+// ---------- Telegram bot chat: terms before /start ----------
+const TG_TERMS_PARTS = ["شروط الاستخدام وإخلاء المسؤولية (١ من ٣)\n\n١. طبيعة الخدمة: ZINGO مسابقة توقعات كروية مجانية للترفيه فقط. ليست مراهنة ولا نشاطاً مالياً، ولا يُدفع فيها أي مبلغ مقابل الفوز.\n\n٢. النتائج والمصادر: تُحسب النقاط بناءً على بيانات من مصادر خارجية لمزوّدي بيانات المباريات. قد تحدث أخطاء أو تأخير أو انقطاع في هذه المصادر، والإدارة لا تضمن دقتها أو توفرها بشكل كامل.\n\n٣. الجوائز: أي جائزة تُعلن لاحقاً داخل التطبيق لها شروط منفصلة تُعرض قبل المشاركة فيها. لا يوجد أي وعد بالربح، ولا تلتزم الإدارة بأي جائزة غير معلنة رسمياً.\n\n٤. العمر: يجب أن يكون عمرك ١٨ سنة أو أكثر. إذا كنت دون ذلك، فالمشاركة تكون بموافقة ولي أمرك، وأنت مسؤول عن التأكد من ذلك.\n\n٥. مسؤولية الحساب: أنت مسؤول عن كل نشاط يتم عبر حسابك في تلغرام، وعن حماية جهازك وحسابك من الاستخدام غير المصرّح به.", "شروط الاستخدام وإخلاء المسؤولية (٢ من ٣)\n\n٦. الاسم والشعار: لا يُسمح بأسماء مسيئة أو تحريضية أو منتحلة لشخصيات أو جهات. تحتفظ الإدارة بحق تغيير أو حذف أي اسم أو شعار غير مناسب دون إشعار مسبق.\n\n٧. النزاهة: ممنوع فتح حسابات متعددة، أو استخدام برامج آلية، أو التلاعب بالنتائج، أو استغلال أي ثغرة. تحتفظ الإدارة بحق تعليق الحساب أو إغلاقه، وإلغاء النقاط والإنجازات والإطارات المكتسبة بطريقة مخالفة.\n\n٨. المحتوى: أنت مسؤول عن أي محتوى تكتبه أو تعرضه داخل التطبيق. يُمنع المحتوى المخالف للقانون أو الآداب، أو الذي يسيء لأفراد أو جهات.\n\n٩. البيانات: نحفظ اسمك وشعارك وتوقعاتك ونقاطك وإنجازاتك ومعرّف حسابك في تلغرام. لا نطلب رقم هاتفك ولا بيانات بطاقات أو حسابات بنكية داخل التطبيق، وتُستخدم البيانات لتشغيل الخدمة وتحسينها فقط.\n\n١٠. حذف البيانات: يحق لك طلب حذف حسابك وبياناتك بالتواصل مع الإدارة، وقد تبقى بعض السجلات بالقدر الذي يفرضه القانون أو لمنع الاحتيال.", "شروط الاستخدام وإخلاء المسؤولية (٣ من ٣)\n\n١١. تغيّر الخدمة: قد تُعدَّل المسابقة أو تُضاف أو تُحذف ميزات، أو تتوقف مؤقتاً للصيانة أو لأسباب فنية. وأي تغيير جوهري سيُعلن داخل التطبيق.\n\n١٢. حدود المسؤولية: تُقدَّم الخدمة \"كما هي\" و\"حسب التوفر\". إلى أقصى حد يسمح به القانون، لا تتحمل الإدارة أي مسؤولية عن أي خسارة أو ضرر مباشر أو غير مباشر ناتج عن استخدام الخدمة أو عدم القدرة على استخدامها، أو عن أخطاء في البيانات أو النتائج أو انقطاع الاتصال.\n\n١٣. التعويض: توافق على تعويض الإدارة عن أي مطالبة تنشأ عن مخالفتك لهذه الشروط أو إساءة استخدامك للخدمة.\n\n١٤. الملكية الفكرية: الشعارات والتصاميم والنصوص والكود داخل التطبيق ملك للإدارة، ولا يجوز نسخها أو إعادة استخدامها دون إذن.\n\n١٥. القانون والنزاعات: تخضع هذه الشروط للقوانين المعمول بها في الدولة التي تقيم فيها الإدارة، وتُحل النزاعات بالطرق الودية أولاً.\n\n١٦. التعديل: يحق للإدارة تعديل هذه الشروط، وسيُطلب منك الموافقة من جديد عند أي تغيير جوهري.\n\n١٧. الموافقة: بالضغط على زر \"أوافق\" تقر بأنك قرأت هذه الشروط بالكامل وفهمتها ووافقت عليها، وأنك تتحمل المسؤولية عن استخدامك للخدمة.\n\nالإصدار 2026-11-v1"];
+async function tgCall(env, method, payload) {
+  const token = botTokens(env)[0];
+  if (!token) return null;
+  return fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  }).then((r) => r.json()).catch(() => null);
+}
+async function handleTelegram(request, env) {
+  if (request.method !== "POST") return new Response("ok");
+  // Telegram must send the secret we registered with setWebhook; otherwise reject.
+  if (!env.TG_WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.TG_WEBHOOK_SECRET) {
+    return new Response("forbidden", { status: 403 });
+  }
+  await ensureSchema(env);
+  const upd = await request.json().catch(() => null);
+  if (!upd) return new Response("ok");
+  const appUrl = new URL(request.url).origin + "/";
+  if (upd.message && typeof upd.message.text === "string") {
+    const chat = upd.message.chat.id;
+    if (upd.message.text.startsWith("/start")) {
+      for (let i = 0; i < TG_TERMS_PARTS.length; i++) {
+        const last = i === TG_TERMS_PARTS.length - 1;
+        await tgCall(env, "sendMessage", {
+          chat_id: chat,
+          text: TG_TERMS_PARTS[i],
+          ...(last ? { reply_markup: { inline_keyboard: [[{ text: "أوافق على الشروط", callback_data: "accept_terms" }]] } } : {}),
+        });
+      }
+    } else {
+      await tgCall(env, "sendMessage", { chat_id: chat, text: "أهلاً. اكتب /start لتبدأ، وتقرأ الشروط قبل ما تشارك." });
+    }
+  }
+  if (upd.callback_query && upd.callback_query.data === "accept_terms") {
+    const cq = upd.callback_query;
+    await env.DB.prepare("INSERT OR REPLACE INTO z_consent (tg,version,accepted_at) VALUES (?,?,?)")
+      .bind(String(cq.from.id), TERMS_VERSION, now()).run();
+    await tgCall(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تم تسجيل موافقتك" });
+    await tgCall(env, "editMessageText", {
+      chat_id: cq.message.chat.id,
+      message_id: cq.message.message_id,
+      text: "تمام، وافقت على الشروط. افتح التطبيق من الزر تحت.",
+      reply_markup: { inline_keyboard: [[{ text: "افتح ZINGO", web_app: { url: appUrl } }]] },
+    });
+  }
+  return new Response("ok");
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/tg-webhook") return handleTelegram(request, env);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     if (url.pathname === "/api/health") {
       // bot ids (digits before ":") are public; they let you compare with the bot you open the app from
@@ -621,6 +684,7 @@ export default {
       switch (url.pathname) {
         case "/api/me": return me(env, user);
         case "/api/profile": return post ? saveProfile(env, user, body) : fail("method", 405);
+        case "/api/consent": return post ? acceptConsent(env, user, body) : fail("method", 405);
         case "/api/round": return getRound(env, user, q.get("tier") || "free", Number(q.get("id")) || 0);
         case "/api/predict": return post ? predict(env, user, body) : fail("method", 405);
         case "/api/total": return post ? saveTotal(env, user, body) : fail("method", 405);
