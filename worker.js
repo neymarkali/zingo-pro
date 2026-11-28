@@ -617,12 +617,20 @@ async function adminFetchResults(env, q) {
 // ---------- router ----------
 // ---------- Telegram bot chat: terms before /start ----------
 const TG_TERMS_PARTS = ["شروط الاستخدام وإخلاء المسؤولية (١ من ٣)\n\n١. طبيعة الخدمة: ZINGO مسابقة توقعات كروية مجانية للترفيه فقط. ليست مراهنة ولا نشاطاً مالياً، ولا يُدفع فيها أي مبلغ مقابل الفوز.\n\n٢. النتائج والمصادر: تُحسب النقاط بناءً على بيانات من مصادر خارجية لمزوّدي بيانات المباريات. قد تحدث أخطاء أو تأخير أو انقطاع في هذه المصادر، والإدارة لا تضمن دقتها أو توفرها بشكل كامل.\n\n٣. الجوائز: أي جائزة تُعلن لاحقاً داخل التطبيق لها شروط منفصلة تُعرض قبل المشاركة فيها. لا يوجد أي وعد بالربح، ولا تلتزم الإدارة بأي جائزة غير معلنة رسمياً.\n\n٤. العمر: يجب أن يكون عمرك ١٨ سنة أو أكثر. إذا كنت دون ذلك، فالمشاركة تكون بموافقة ولي أمرك، وأنت مسؤول عن التأكد من ذلك.\n\n٥. مسؤولية الحساب: أنت مسؤول عن كل نشاط يتم عبر حسابك في تلغرام، وعن حماية جهازك وحسابك من الاستخدام غير المصرّح به.", "شروط الاستخدام وإخلاء المسؤولية (٢ من ٣)\n\n٦. الاسم والشعار: لا يُسمح بأسماء مسيئة أو تحريضية أو منتحلة لشخصيات أو جهات. تحتفظ الإدارة بحق تغيير أو حذف أي اسم أو شعار غير مناسب دون إشعار مسبق.\n\n٧. النزاهة: ممنوع فتح حسابات متعددة، أو استخدام برامج آلية، أو التلاعب بالنتائج، أو استغلال أي ثغرة. تحتفظ الإدارة بحق تعليق الحساب أو إغلاقه، وإلغاء النقاط والإنجازات والإطارات المكتسبة بطريقة مخالفة.\n\n٨. المحتوى: أنت مسؤول عن أي محتوى تكتبه أو تعرضه داخل التطبيق. يُمنع المحتوى المخالف للقانون أو الآداب، أو الذي يسيء لأفراد أو جهات.\n\n٩. البيانات: نحفظ اسمك وشعارك وتوقعاتك ونقاطك وإنجازاتك ومعرّف حسابك في تلغرام. لا نطلب رقم هاتفك ولا بيانات بطاقات أو حسابات بنكية داخل التطبيق، وتُستخدم البيانات لتشغيل الخدمة وتحسينها فقط.\n\n١٠. حذف البيانات: يحق لك طلب حذف حسابك وبياناتك بالتواصل مع الإدارة، وقد تبقى بعض السجلات بالقدر الذي يفرضه القانون أو لمنع الاحتيال.", "شروط الاستخدام وإخلاء المسؤولية (٣ من ٣)\n\n١١. تغيّر الخدمة: قد تُعدَّل المسابقة أو تُضاف أو تُحذف ميزات، أو تتوقف مؤقتاً للصيانة أو لأسباب فنية. وأي تغيير جوهري سيُعلن داخل التطبيق.\n\n١٢. حدود المسؤولية: تُقدَّم الخدمة \"كما هي\" و\"حسب التوفر\". إلى أقصى حد يسمح به القانون، لا تتحمل الإدارة أي مسؤولية عن أي خسارة أو ضرر مباشر أو غير مباشر ناتج عن استخدام الخدمة أو عدم القدرة على استخدامها، أو عن أخطاء في البيانات أو النتائج أو انقطاع الاتصال.\n\n١٣. التعويض: توافق على تعويض الإدارة عن أي مطالبة تنشأ عن مخالفتك لهذه الشروط أو إساءة استخدامك للخدمة.\n\n١٤. الملكية الفكرية: الشعارات والتصاميم والنصوص والكود داخل التطبيق ملك للإدارة، ولا يجوز نسخها أو إعادة استخدامها دون إذن.\n\n١٥. القانون والنزاعات: تخضع هذه الشروط للقوانين المعمول بها في الدولة التي تقيم فيها الإدارة، وتُحل النزاعات بالطرق الودية أولاً.\n\n١٦. التعديل: يحق للإدارة تعديل هذه الشروط، وسيُطلب منك الموافقة من جديد عند أي تغيير جوهري.\n\n١٧. الموافقة: بالضغط على زر \"أوافق\" تقر بأنك قرأت هذه الشروط بالكامل وفهمتها ووافقت عليها، وأنك تتحمل المسؤولية عن استخدامك للخدمة.\n\nالإصدار 2026-11-v1"];
+const TG_SHORT_TEXT = "👋 أهلاً بك في ZINGO!\n\nقبل ما تبلّش، هالنقاط لازم تكون واضحة:\n\n✅ المسابقة مجانية وللترفيه فقط\n🚫 مش مراهنة، وما في وعد بربح\n⚽ النتايج معتمدة على مصادر خارجية، وممكن تصير أخطاء\n🎁 أي جائزة لها شروط منفصلة وتنعلن رسمياً\n🔞 العمر ١٨+ (أو بموافقة ولي الأمر)\n🔒 بياناتك: اسم، شعار، توقعات، ومعرّف تلغرام. ما بنطلب رقم هاتفك ولا بيانات دفع\n⚠️ ممنوع الحسابات المتعددة والغش، والإدارة بتقدر توقف أي حساب مخالف\n🛠 الخدمة \"كما هي\"، وما بنتحمل خسائر ناتجة عن استخدامها\n\nبالضغط على \"أوافق\" بتكون قرأت هالنقاط ووافقت عليها.\nالشروط الكاملة متاحة بالزر \"📄\".";
 async function tgCall(env, method, payload) {
   const token = botTokens(env)[0];
   if (!token) return null;
   return fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
   }).then((r) => r.json()).catch(() => null);
+}
+// Per-chat menu button: hide the app button until the player accepts the terms.
+async function setMenuForChat(env, chatId, appUrl, accepted) {
+  const menu = accepted
+    ? { type: "web_app", text: "ZINGO", web_app: { url: appUrl } }
+    : { type: "commands" };
+  await tgCall(env, "setChatMenuButton", { chat_id: chatId, menu_button: menu });
 }
 async function handleTelegram(request, env) {
   if (request.method !== "POST") return new Response("ok");
@@ -637,27 +645,38 @@ async function handleTelegram(request, env) {
   if (upd.message && typeof upd.message.text === "string") {
     const chat = upd.message.chat.id;
     if (upd.message.text.startsWith("/start")) {
-      for (let i = 0; i < TG_TERMS_PARTS.length; i++) {
-        const last = i === TG_TERMS_PARTS.length - 1;
-        await tgCall(env, "sendMessage", {
-          chat_id: chat,
-          text: TG_TERMS_PARTS[i],
-          ...(last ? { reply_markup: { inline_keyboard: [[{ text: "أوافق على الشروط", callback_data: "accept_terms" }]] } } : {}),
-        });
-      }
+      await setMenuForChat(env, chat, appUrl, false);
+      await tgCall(env, "sendMessage", {
+        chat_id: chat,
+        text: TG_SHORT_TEXT,
+        reply_markup: { inline_keyboard: [[{ text: "✅ أوافق", callback_data: "accept_terms" }, { text: "📄 الشروط الكاملة", callback_data: "show_terms" }]] },
+      });
     } else {
-      await tgCall(env, "sendMessage", { chat_id: chat, text: "أهلاً. اكتب /start لتبدأ، وتقرأ الشروط قبل ما تشارك." });
+      await tgCall(env, "sendMessage", { chat_id: chat, text: "اكتب /start عشان تبلّش 👋" });
+    }
+  }
+  if (upd.callback_query && upd.callback_query.data === "show_terms") {
+    const cq = upd.callback_query;
+    await tgCall(env, "answerCallbackQuery", { callback_query_id: cq.id });
+    for (let i = 0; i < TG_TERMS_PARTS.length; i++) {
+      const last = i === TG_TERMS_PARTS.length - 1;
+      await tgCall(env, "sendMessage", {
+        chat_id: cq.message.chat.id,
+        text: TG_TERMS_PARTS[i],
+        ...(last ? { reply_markup: { inline_keyboard: [[{ text: "✅ أوافق", callback_data: "accept_terms" }]] } } : {}),
+      });
     }
   }
   if (upd.callback_query && upd.callback_query.data === "accept_terms") {
     const cq = upd.callback_query;
     await env.DB.prepare("INSERT OR REPLACE INTO z_consent (tg,version,accepted_at) VALUES (?,?,?)")
       .bind(String(cq.from.id), TERMS_VERSION, now()).run();
-    await tgCall(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تم تسجيل موافقتك" });
+    await setMenuForChat(env, cq.message.chat.id, appUrl, true);
+    await tgCall(env, "answerCallbackQuery", { callback_query_id: cq.id, text: "تمام ✅" });
     await tgCall(env, "editMessageText", {
       chat_id: cq.message.chat.id,
       message_id: cq.message.message_id,
-      text: "تمام، وافقت على الشروط. افتح التطبيق من الزر تحت.",
+      text: "✅ تمام، وافقت. افتح التطبيق من الزر تحت 👇",
       reply_markup: { inline_keyboard: [[{ text: "افتح ZINGO", web_app: { url: appUrl } }]] },
     });
   }
