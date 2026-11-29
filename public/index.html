@@ -418,6 +418,7 @@ const owned=(f)=>!!f.earned;
 function render(){
   document.documentElement.dataset.tier=(S.tier==='menu'||S.tier==='onboard'||S.tier==='admin')?'free':S.tier;
   if(S.tier==='menu'){app.innerHTML=menuHTML();return}
+  if(S.tier==='onboard'&&!S.consent){app.innerHTML=consentHTML();return}
   if(S.tier==='onboard'){app.innerHTML=onboardHTML();return}
   if(S.tier==='admin'){app.innerHTML=adminHTML();return}
   app.innerHTML=headerHTML()+`<div class="screen" id="view">${S.tab==='play'?playHTML():S.tab==='rank'?rankHTML():profileHTML()}</div>`+navHTML();
@@ -441,7 +442,7 @@ function menuHTML(){
 /* ---------- Matches ---------- */
 function optBtn(m,key,val,label,sub,fx){
   const p=S.picks[m.id]||{},saved=S.saved[m.id],on=(p[key]===val);
-  const locked=saved||(p.ex&&key!=='ex');
+  const locked=(p.ex&&key!=='ex');
   return `<button class="o${on?' sel':''}${on&&fx?' fx':''}" data-a="pick" data-m="${m.id}" data-k="${key}" data-v="${val}" ${locked?'disabled':''}>${label}${sub!==''?`<small>+${sub}</small>`:''}</button>`;
 }
 function matchHTML(m,fx){
@@ -464,13 +465,30 @@ function matchHTML(m,fx){
     const dc=pts('vip',m,'dc');
     h+=mk('الفرصة المزدوجة',`<div class="opts o3">${optBtn(m,'dc','1X','1X · '+H+' أو تعادل',dc.dc1X,fx==='dc1X')}${optBtn(m,'dc','12','12 · بلا تعادل',dc.dc12,fx==='dc12')}${optBtn(m,'dc','X2','X2 · '+A+' أو تعادل',dc.dcX2,fx==='dcX2')}</div>`);
     const ex=p.ex;
-    h+=mk('النتيجة الدقيقة · +5 ثابتة',ex?`<div class="stp" style="margin-bottom:8px"><button data-a="exs" data-m="${m.id}" data-s="h" data-d="1" ${saved?'disabled':''}>+</button><b>${ex.h}</b><button data-a="exs" data-m="${m.id}" data-s="h" data-d="-1" ${saved?'disabled':''}>−</button><span class="mute">-</span><button data-a="exs" data-m="${m.id}" data-s="a" data-d="1" ${saved?'disabled':''}>+</button><b>${ex.a}</b><button data-a="exs" data-m="${m.id}" data-s="a" data-d="-1" ${saved?'disabled':''}>−</button></div>
+    h+=mk('النتيجة الدقيقة · +5 ثابتة',ex?`<div class="stp" style="margin-bottom:8px"><button data-a="exs" data-m="${m.id}" data-s="h" data-d="1" >+</button><b>${ex.h}</b><button data-a="exs" data-m="${m.id}" data-s="h" data-d="-1" >−</button><span class="mute">-</span><button data-a="exs" data-m="${m.id}" data-s="a" data-d="1" >+</button><b>${ex.a}</b><button data-a="exs" data-m="${m.id}" data-s="a" data-d="-1" >−</button></div>
       <p class="sm mute" style="margin:0 0 8px">اختيار النتيجة الدقيقة بيقفل باقي خيارات هالمباراة.</p>`:'',
-      `<button class="bst${ex?' on':''}" data-a="ex" data-m="${m.id}" ${saved?'disabled':''}>${ex?'إلغاء النتيجة الدقيقة':'اختيار نتيجة دقيقة'}</button>`);
+      `<button class="bst${ex?' on':''}" data-a="ex" data-m="${m.id}" >${ex?'إلغاء النتيجة الدقيقة':'اختيار نتيجة دقيقة'}</button>`);
   }
-  h+=saved?`<div class="row" style="justify-content:center;padding-top:2px"><span class="lock">✔ تم الحفظ · غير قابل للتعديل</span></div>`
-    :`<button class="btn" data-a="save" data-m="${m.id}" ${has?'':'disabled'}>${has?'حفظ التوقع':'اختر توقعك أولاً'}</button>`;
+  h+=`<div class="row" style="justify-content:center;padding-top:2px">${saved?`<span class="lock">✔ محفوظ · تقدر تعدّله قبل الإقفال</span>`:''}</div><button class="btn" data-a="save" data-m="${m.id}" ${has?'':'disabled'}>${has?(saved?'حفظ التعديل':'حفظ التوقع'):'اختر توقعك أولاً'}</button>`;
   return h+'</div></div>';
+}
+const TERMS_VERSION="2026-11-v1";
+function consentHTML(){
+  return `<div class="screen"><div class="lead"><div class="logo">ZINGO</div><p class="mute" style="margin:6px 0 0">قبل ما تبدأ، اقرأ الشروط</p></div>
+  <div class="card stack" style="max-height:52vh;overflow:auto;font-size:14px;line-height:1.9">
+    <div class="h2" style="font-size:16px">شروط المشاركة</div>
+    <p style="margin:0"><b>١. طبيعة المسابقة:</b> ZINGO مسابقة توقعات كروية مجانية للترفيه. تُحسب النتائج حسب ما تسجله مصادر المباريات المعتمدة.</p>
+    <p style="margin:0"><b>٢. الجوائز:</b> أي جوائز تُعلن داخل التطبيق تخضع لشروط منفصلة تُعرض قبل المشاركة فيها. لا يوجد أي وعد بربح مادي.</p>
+    <p style="margin:0"><b>٣. العمر:</b> يجب أن يكون عمرك ١٨ سنة أو أكثر، أو بموافقة ولي أمرك.</p>
+    <p style="margin:0"><b>٤. الاسم والشعار:</b> لا تستخدم اسماً مسيئاً أو منتحلاً لشخصية أخرى. وتحتفظ الإدارة بحق تغيير أو حذف أي اسم غير مناسب.</p>
+    <p style="margin:0"><b>٥. النزاهة:</b> ممنوع فتح أكثر من حساب، والتلاعب بالنتائج، واستغلال أي ثغرة. وتحتفظ الإدارة بحق إيقاف الحساب المخالف.</p>
+    <p style="margin:0"><b>٦. البيانات:</b> نحفظ اسمك وشعارك وتوقعاتك ونقاطك وإنجازاتك ومعرّف حسابك في تلغرام. لا نطلب رقم هاتفك ولا بيانات دفع داخل التطبيق.</p>
+    <p style="margin:0"><b>٧. تغيير الخدمة:</b> قد تتغير المسابقة أو تتوقف مؤقتاً، وأي تغيير جوهري سيُعلن داخل التطبيق.</p>
+    <p style="margin:0"><b>٨. حدود المسؤولية:</b> تُقدَّم الخدمة كما هي، ولا تتحمل الإدارة مسؤولية الأخطاء الناتجة عن مصادر البيانات أو انقطاع الخدمة خارج إرادتها.</p>
+    <p style="margin:0;color:var(--mute,#8fa4c4);font-size:12px">الإصدار ${TERMS_VERSION}</p>
+  </div>
+  <label class="card" style="display:flex;gap:10px;align-items:center;cursor:pointer;margin-top:12px"><input type="checkbox" id="cbAgree" style="width:20px;height:20px"> <span>قرأت الشروط وأوافق عليها</span></label>
+  <button class="btn" style="margin-top:12px;width:100%" data-a="consentOk">أوافق وأتابع</button></div>`;
 }
 function onboardHTML(){
   const emb=EMBLEMS.map((e,i)=>`<button class="eo${i===S.emb?' on':''}" data-a="emb" data-v="${i}" aria-label="${e.n}">${emblem(e)}</button>`).join('');
@@ -488,8 +506,9 @@ function playHTML(){
 function tgHTML(){
   const g=S.tg;
   return `<div class="card stack" id="tgc"><div><div class="h2">مجموع أهداف الجولة</div><p class="sm mute" style="margin:4px 0 0">توقّع العدد الإجمالي لأهداف مباريات الجولة. الرقم الدقيق 3 نقاط، الأقرب بفارق هدف نقطتان، وبفارق هدفين نقطة.</p></div>
-   <div class="stp"><button data-a="tgs" data-d="1" ${g.saved?'disabled':''}>+</button><b>${g.v}</b><button data-a="tgs" data-d="-1" ${g.saved?'disabled':''}>−</button></div>
-   ${g.saved?`<div class="row" style="justify-content:center"><span class="lock">✔ تم الحفظ · غير قابل للتعديل</span></div>`:`<button class="btn" data-a="tgsave">حفظ التوقع</button>`}</div>`;
+   <div class="stp"><button data-a="tgs" data-d="1" >+</button><b>${g.v}</b><button data-a="tgs" data-d="-1" >−</button></div>
+   <div class="row" style="justify-content:center">${g.saved?'<span class="lock">✔ محفوظ · تقدر تعدّله قبل الإقفال</span>':''}</div>
+   <button class="btn" data-a="tgsave">${g.saved?'حفظ التعديل':'حفظ التوقع'}</button></div>`;
 }
 function tickCd(){
   const el=$('#cd');if(!el)return;const s=Math.max(0,Math.floor((LOCK_AT-Date.now())/1000));
@@ -615,6 +634,10 @@ document.addEventListener('click',async e=>{
   else if(a==='tgsave'){if(API.on){await apiTotal();return}S.tg.saved=true;hap('ok');toast('تم حفظ مجموع الأهداف');const y=scrollY;render();scrollTo(0,y)}
   else if(a==='frame'){const f=FRAMES.find(x=>x.id===v);if(!owned(f)){frameSheet(f);return}S.frameSel=v;if(API.on)await apiProfile({frame:v});render()}
   else if(a==='fsClose'){document.getElementById('fsheet')?.remove();return}
+  else if(a==='consentOk'){if(!document.getElementById('cbAgree')?.checked){toast('لازم توافق على الشروط أولاً');return}
+    if(!API.on){S.consent=true;render();return}
+    const res=await API.call('/api/consent',{version:TERMS_VERSION});
+    if(res&&res.ok){S.consent=true;render()}else toast('ما قدرنا نسجل موافقتك، جرّب مرة ثانية')}
   else if(a==='ach'){achSheet(v);return}
   else if(a==='emb'){S.emb=+v;if(API.on&&S.tier!=='onboard')await apiProfile({emblem:+v});render()}
   else if(a==='onb'){const n=($('#nm').value||'').trim();const r=await apiProfile({name:n,emblem:S.emb});if(r&&r.ok){S.tier='menu';render()}else $('#nmsg').textContent=errMsg(r&&r.error)}
@@ -630,7 +653,7 @@ const errMsg=e=>ERR[e]||'صار خطأ. جرّب مرة ثانية.';
 S.acc={pro:true,vip:true};S.roundId=null;
 const hhmm=t=>new Date(t*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',hour12:false});
 function gate(tier){if(tier==='free')return true;if(!S.paidOpen&&!S.acc.admin){toast('قريباً');return false}if(S.acc[tier])return true;toast(tier==='pro'?'مسابقة برو تحتاج اشتراك برو':'مسابقة VIP تحتاج اشتراك VIP');return false}
-function applyMe(r){if(!r||!r.ok)return;const p=r.player;S.paidOpen=!!r.paid_open;S.acc={pro:r.access.pro,vip:r.access.vip,admin:r.access.admin};
+function applyMe(r){if(!r||!r.ok)return;const p=r.player;S.paidOpen=!!r.paid_open;S.consent=!!r.consent_ok;S.acc={pro:r.access.pro,vip:r.access.vip,admin:r.access.admin};
   if(p){S.name=p.name;S.emb=p.emblem;S.frameSel=p.frame||null;S.nameDays=30-r.name_locked_days}
   FRAMES.forEach(f=>{f.earned=(r.frames||[]).includes(f.id)});
   if(r.level)S.level=r.level.level;
