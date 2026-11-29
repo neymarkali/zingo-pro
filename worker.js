@@ -417,16 +417,17 @@ async function predict(env, user, b) {
   if (boost && m.tier === "free") return fail("pro_only", 403);
   if (!(wdl || btts || cor || car || dc || exh != null)) return fail("empty_pick");
   if (boost) {
-    const used = await env.DB.prepare("SELECT 1 x FROM z_picks WHERE tg=? AND round_id=? AND boost=1").bind(user.id, m.round_id).first();
+    const used = await env.DB.prepare("SELECT 1 x FROM z_picks WHERE tg=? AND round_id=? AND boost=1 AND match_id<>?").bind(user.id, m.round_id, m.id).first();
     if (used) return fail("boost_used", 409);
   }
-  try {
-    await env.DB.prepare("INSERT INTO z_picks (tg,match_id,round_id,wdl,btts,cor,car,dc,ex_h,ex_a,boost,saved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-      .bind(user.id, m.id, m.round_id, wdl, btts, cor, car, dc, exh, exa, boost, now()).run();
-  } catch (e) {
-    if (String(e).includes("UNIQUE") || String(e).includes("PRIMARY")) return fail("already_saved", 409);
-    throw e;
-  }
+  // Was there already a pick for this match? Only the first save earns the save XP.
+  const existed = await env.DB.prepare("SELECT 1 x FROM z_picks WHERE tg=? AND match_id=?").bind(user.id, m.id).first();
+  await env.DB.prepare(
+    `INSERT INTO z_picks (tg,match_id,round_id,wdl,btts,cor,car,dc,ex_h,ex_a,boost,saved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(tg,match_id) DO UPDATE SET wdl=excluded.wdl,btts=excluded.btts,cor=excluded.cor,car=excluded.car,dc=excluded.dc,
+       ex_h=excluded.ex_h,ex_a=excluded.ex_a,boost=excluded.boost,saved_at=excluded.saved_at`
+  ).bind(user.id, m.id, m.round_id, wdl, btts, cor, car, dc, exh, exa, boost, now()).run();
+  if (!existed) await addXp(env, user.id, XP.save);
   return json({ ok: true });
 }
 
@@ -439,13 +440,10 @@ async function saveTotal(env, user, b) {
   const g = Number(b.guess);
   if (!Number.isInteger(g) || g < 0 || g > 99) return fail("bad_pick");
   if (r.status !== "open" || now() >= r.lock_at) return fail("round_locked", 403);
-  try {
-    await env.DB.prepare("INSERT INTO z_totals (tg,round_id,guess,saved_at) VALUES (?,?,?,?)").bind(user.id, r.id, g, now()).run();
-  } catch (e) {
-    if (String(e).includes("UNIQUE") || String(e).includes("PRIMARY")) return fail("already_saved", 409);
-    throw e;
-  }
-  await addXp(env, user.id, XP.save);
+  await env.DB.prepare(
+    `INSERT INTO z_totals (tg,round_id,guess,saved_at) VALUES (?,?,?,?)
+     ON CONFLICT(tg,round_id) DO UPDATE SET guess=excluded.guess, saved_at=excluded.saved_at`
+  ).bind(user.id, r.id, g, now()).run();
   return json({ ok: true });
 }
 
