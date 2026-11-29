@@ -220,6 +220,10 @@ const xpForLevel = (n) => {
   for (let i = 2; i <= n; i++) { total += Math.round(step); step *= 1.2; }
   return total;
 };
+// Admins are always shown at the maximum level.
+function levelOf(xp, isAdmin) {
+  return isAdmin ? { level: MAX_LEVEL, xp, progress: 1 } : levelFromXp(xp);
+}
 function levelFromXp(xp) {
   let lvl = 1;
   while (lvl < MAX_LEVEL && xp >= xpForLevel(lvl + 1)) lvl++;
@@ -329,7 +333,7 @@ async function me(env, user) {
   const consRow = await env.DB.prepare("SELECT version FROM z_consent WHERE tg=?").bind(user.id).first();
   const consent_ok = !!consRow && consRow.version === TERMS_VERSION;
   const allFrames = acc.admin ? [...FRAMES] : awards;
-  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame }, access: acc, name_locked_days: days, frames: allFrames, level: levelFromXp(xp), achievements, legend, paid_open: env.PAID_OPEN === "1", consent_ok });
+  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame }, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, paid_open: env.PAID_OPEN === "1", consent_ok });
 }
 
 async function saveProfile(env, user, body) {
@@ -449,6 +453,18 @@ async function saveTotal(env, user, b) {
   return json({ ok: true });
 }
 
+// Public profile of another player (name, emblem, frame, level, achievements). No Telegram id is exposed.
+async function publicPlayer(env, key) {
+  const p = await env.DB.prepare("SELECT tg, name, emblem, frame FROM z_players WHERE name_key=?").bind(String(key || "")).first();
+  if (!p) return fail("player_not_found", 404);
+  const xpRow = await env.DB.prepare("SELECT xp FROM z_xp WHERE tg=?").bind(p.tg).first();
+  const level = levelOf(xpRow ? xpRow.xp : 0, adminIds(env).has(p.tg));
+  const got = new Set(((await env.DB.prepare("SELECT ach FROM z_ach WHERE tg=?").bind(p.tg).all()).results || []).map((r) => r.ach));
+  const frames = ((await env.DB.prepare("SELECT frame FROM z_awards WHERE tg=?").bind(p.tg).all()).results || []).map((r) => r.frame);
+  const achievements = Object.entries(ACHIEVEMENTS).map(([id, a]) => ({ id, name: a.name, unlocked: got.has(id) }));
+  return json({ ok: true, name: p.name, emblem: p.emblem, frame: p.frame, level: level.level, xp: level.xp, achievements, frames });
+}
+
 async function ranking(env, user, tier, roundId) {
   if (!TIERS.includes(tier)) return fail("bad_tier");
   const r = roundId
@@ -456,13 +472,15 @@ async function ranking(env, user, tier, roundId) {
     : await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? ORDER BY id DESC LIMIT 1").bind(tier).first();
   if (!r) return json({ ok: true, round_id: null, rows: [] });
   const q = await env.DB.prepare(
-    `SELECT p.tg, p.name, p.emblem, p.frame,
+    `SELECT p.tg, p.name, p.name_key, p.emblem, p.frame,
+       COALESCE((SELECT xp FROM z_xp WHERE tg=p.tg),0) AS xp,
        COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=p.tg AND round_id=?1),0) + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=?1),0) AS pts
      FROM z_players p
      WHERE p.tg IN (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)
      ORDER BY pts DESC, p.name LIMIT 100`
   ).bind(r.id).all();
-  const rows = (q.results || []).map((x, i) => ({ rank: i + 1, name: x.name, emblem: x.emblem, frame: x.frame, points: x.pts, me: x.tg === user.id }));
+  const admins = adminIds(env);
+  const rows = (q.results || []).map((x, i) => ({ rank: i + 1, key: x.name_key, name: x.name, emblem: x.emblem, frame: x.frame, points: x.pts, me: x.tg === user.id, level: levelOf(x.xp, admins.has(x.tg)).level }));
   return json({ ok: true, round_id: r.id, status: r.status, rows });
 }
 
@@ -734,6 +752,7 @@ export default {
         case "/api/predict": return post ? predict(env, user, body) : fail("method", 405);
         case "/api/total": return post ? saveTotal(env, user, body) : fail("method", 405);
         case "/api/ranking": return ranking(env, user, q.get("tier") || "free", Number(q.get("id")) || 0);
+        case "/api/player": return publicPlayer(env, q.get("key"));
       }
       if (url.pathname.startsWith("/api/admin/")) {
         if (!adminIds(env).has(user.id)) return fail("forbidden", 403);
