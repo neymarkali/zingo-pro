@@ -574,15 +574,35 @@ async function apif(env, path) {
   const errs = j.errors && (Array.isArray(j.errors) ? j.errors : Object.values(j.errors));
   if (errs && errs.length) {
     const msg = String(errs[0]);
-    if (/too many requests|rate limit/i.test(msg)) return { error: "rate_limited", detail: "وصلنا حد الطلبات بالدقيقة. استنى دقيقة وجرّب مرة ثانية." };
+    if (/request limit|for the day|daily|per day/i.test(msg)) return { error: "daily_limit", detail: "خلص حد الطلبات اليومي للمفتاح. بيتجدد بمنتصف الليل (UTC). الرسالة الأصلية: " + msg.slice(0, 160) };
+    if (/too many requests|rate limit|per minute/i.test(msg)) return { error: "rate_limited", detail: "وصلنا حد الطلبات بالدقيقة. الرسالة الأصلية: " + msg.slice(0, 160) };
     return { error: "football_api_error", detail: msg.slice(0, 200) };
   }
   await cache.put(cacheKey, new Response(JSON.stringify(j), { headers: { "Cache-Control": "max-age=600" } }));
   return { data: j };
 }
 const seasonOf = (d) => (d.getUTCMonth() >= 6 ? d.getUTCFullYear() : d.getUTCFullYear() - 1);
+// ---- football-data.org (free tier: PL, PD, SA, current season) ----
+const FD_CODE = { PL: "PL", PD: "PD", SA: "SA" };
+async function fdo(env, path) {
+  const key = env.FOOTBALL_DATA_ORG_TOKEN;
+  if (!key) return { error: "no_football_token", detail: "ما في توكن football-data.org بالـ Worker (FOOTBALL_DATA_ORG_TOKEN)." };
+  const cache = caches.default;
+  const cacheKey = new Request("https://zingo-cache.internal/fdo" + path);
+  const hit = await cache.match(cacheKey);
+  if (hit) return { data: await hit.json() };
+  const r = await fetch("https://api.football-data.org/v4" + path, { headers: { "X-Auth-Token": key } });
+  if (r.status === 429) return { error: "rate_limited", detail: "وصلنا حد الطلبات بالدقيقة (حوالي ١٠ طلبات). استنى دقيقة وجرّب." };
+  if (r.status === 403) return { error: "plan_restricted", detail: "الخطة المجانية ما بتسمح بهالطلب (غالباً موسم قديم أو دوري غير مشمول)." };
+  if (r.status === 401) return { error: "bad_token", detail: "التوكن غلط أو منتهي. تأكد من القيمة بـ Cloudflare." };
+  if (!r.ok) return { error: "football_api_" + r.status };
+  const j = await r.json().catch(() => null);
+  if (!j) return { error: "football_api_bad_json" };
+  await cache.put(cacheKey, new Response(JSON.stringify(j), { headers: { "Cache-Control": "max-age=600" } }));
+  return { data: j };
+}
 async function adminFixtures(env, q) {
-  const comps = String(q.get("comps") || "PL,PD,SA").split(",").filter((c) => LEAGUES[c]);
+  const comps = String(q.get("comps") || "PL,PD,SA").split(",").filter((c) => FD_CODE[c]);
   if (!comps.length) return fail("bad_comps");
   const replay = q.get("mode") === "replay";
   const out = [];
@@ -591,18 +611,17 @@ async function adminFixtures(env, q) {
     if (replay) {
       const season = Number(q.get("season")), round = Number(q.get("round"));
       if (!(season >= 2000 && season <= 2100) || !(round >= 1 && round <= 60)) return fail("bad_round");
-      path = `/fixtures?league=${LEAGUES[c]}&season=${season}&round=${encodeURIComponent("Regular Season - " + round)}`;
+      path = `/competitions/${FD_CODE[c]}/matches?season=${season}&matchday=${round}`;
     } else {
       const from = String(q.get("from") || ""), to = String(q.get("to") || "");
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return fail("bad_dates");
-      path = `/fixtures?league=${LEAGUES[c]}&season=${seasonOf(new Date(from))}&from=${from}&to=${to}`;
+      path = `/competitions/${FD_CODE[c]}/matches?dateFrom=${from}&dateTo=${to}`;
     }
-    const r = await apif(env, path);
+    const r = await fdo(env, path);
     if (r.error) return json({ ok: false, error: r.error, detail: r.detail }, 502);
-    for (const m of r.data.response || []) {
-      const st = m.fixture.status && m.fixture.status.short;
-      if (!replay && st !== "NS" && st !== "TBD") continue;
-      out.push({ ext_id: m.fixture.id, home: m.teams.home.name, away: m.teams.away.name, kickoff: Math.floor(Date.parse(m.fixture.date) / 1000), comp: c });
+    for (const m of r.data.matches || []) {
+      if (!replay && m.status !== "SCHEDULED" && m.status !== "TIMED") continue;
+      out.push({ ext_id: m.id, home: m.homeTeam.shortName || m.homeTeam.name, away: m.awayTeam.shortName || m.awayTeam.name, kickoff: Math.floor(Date.parse(m.utcDate) / 1000), comp: c });
     }
   }
   return json({ ok: true, matches: out });
@@ -610,17 +629,14 @@ async function adminFixtures(env, q) {
 async function adminFetchResults(env, q) {
   const rows = (await env.DB.prepare("SELECT id,ext_id FROM z_matches WHERE round_id=? AND ext_id IS NOT NULL ORDER BY id").bind(Number(q.get("round_id"))).all()).results || [];
   if (!rows.length) return json({ ok: true, results: [] });
-  const byExt = {};
-  for (let i = 0; i < rows.length; i += 20) {
-    const r = await apif(env, `/fixtures?ids=${rows.slice(i, i + 20).map((x) => x.ext_id).join("-")}`);
+  const results = [];
+  for (const x of rows) {
+    const r = await fdo(env, `/matches/${x.ext_id}`);
     if (r.error) return json({ ok: false, error: r.error, detail: r.detail }, 502);
-    for (const m of r.data.response || []) byExt[m.fixture.id] = m;
+    const m = r.data;
+    const done = m.status === "FINISHED" && m.score && m.score.fullTime && m.score.fullTime.home != null && m.score.fullTime.away != null;
+    results.push({ match_id: x.id, status: m.status || "UNKNOWN", hg: done ? m.score.fullTime.home : null, ag: done ? m.score.fullTime.away : null });
   }
-  const results = rows.map((x) => {
-    const m = byExt[x.ext_id], st = m && m.fixture.status && m.fixture.status.short;
-    const done = m && FINISHED.has(st) && m.goals.home != null && m.goals.away != null;
-    return { match_id: x.id, status: st || "UNKNOWN", hg: done ? m.goals.home : null, ag: done ? m.goals.away : null };
-  });
   return json({ ok: true, results });
 }
 
