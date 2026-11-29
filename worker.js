@@ -6,7 +6,7 @@ const TOTAL_POINTS = [3, 2, 1]; // exact, off by 1, off by 2
 const NAME_COOLDOWN_DAYS = 30;
 const TIERS = ["free", "pro", "vip"];
 const EMBLEM_COUNT = 20;
-const FRAMES = ["free_blue", "free_dots", "free_green", "free_aurora", "bronze", "silver", "gold", "carbon", "ruby", "rope", "crystal", "crown", "star", "emerald", "halo", "kasi"];
+const FRAMES = ["admin_crown", "free_blue", "free_dots", "free_green", "free_aurora", "bronze", "silver", "gold", "carbon", "ruby", "rope", "crystal", "crown", "star", "emerald", "halo", "kasi"];
 
 // ---------- rules (mirrors zingo-rules.mjs) ----------
 const XP = { save: 5, result1x2: 20, extraOption: 10, exact: 50, achievement: 100, weekly: 30 };
@@ -24,6 +24,7 @@ const ACHIEVEMENTS = {
 // frame id -> tier needed to have ever subscribed, and the achievement that unlocks it
 const FRAME_RULES = {
   // FREE: unlocked by level only, open to everyone (no subscription needed)
+  admin_crown: { tier: "admin", level: 0 }, // admins only, never shown or granted to players
   free_blue:  { tier: "free", level: 2 },
   free_dots:  { tier: "free", level: 4 },
   free_green: { tier: "free", level: 6 },
@@ -327,7 +328,8 @@ async function me(env, user) {
   }));
   const consRow = await env.DB.prepare("SELECT version FROM z_consent WHERE tg=?").bind(user.id).first();
   const consent_ok = !!consRow && consRow.version === TERMS_VERSION;
-  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame }, access: acc, name_locked_days: days, frames: awards, level: levelFromXp(xp), achievements, legend, paid_open: env.PAID_OPEN === "1", consent_ok });
+  const allFrames = acc.admin ? [...FRAMES] : awards;
+  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame }, access: acc, name_locked_days: days, frames: allFrames, level: levelFromXp(xp), achievements, legend, paid_open: env.PAID_OPEN === "1", consent_ok });
 }
 
 async function saveProfile(env, user, body) {
@@ -341,7 +343,7 @@ async function saveProfile(env, user, body) {
   let frame = body.frame !== undefined ? body.frame : cur ? cur.frame : null;
   if (frame) {
     if (!FRAMES.includes(frame)) return fail("bad_frame");
-    const owned = !!(await env.DB.prepare("SELECT 1 x FROM z_awards WHERE tg=? AND frame=?").bind(user.id, frame).first());
+    const owned = acc.admin || !!(await env.DB.prepare("SELECT 1 x FROM z_awards WHERE tg=? AND frame=?").bind(user.id, frame).first());
     if (!owned) return fail("frame_locked", 403);
   }
   let name = cur && cur.name, key = cur && cur.name_key, changed = cur ? cur.name_changed_at : t;
