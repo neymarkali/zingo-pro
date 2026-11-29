@@ -562,12 +562,22 @@ const FINISHED = new Set(["FT", "AET", "PEN"]);
 async function apif(env, path) {
   const key = env.APIF_KEY || env.FOOTBALL_DATA_TOKEN;
   if (!key) return { error: "no_football_token" };
+  // Serve repeated requests from the edge cache for 10 minutes, so admin clicks don't burn the per-minute quota.
+  const cache = caches.default;
+  const cacheKey = new Request("https://zingo-cache.internal" + path);
+  const hit = await cache.match(cacheKey);
+  if (hit) return { data: await hit.json() };
   const r = await fetch("https://v3.football.api-sports.io" + path, { headers: { "x-apisports-key": key } });
   if (!r.ok) return { error: "football_api_" + r.status };
   const j = await r.json().catch(() => null);
   if (!j) return { error: "football_api_bad_json" };
   const errs = j.errors && (Array.isArray(j.errors) ? j.errors : Object.values(j.errors));
-  if (errs && errs.length) return { error: "football_api_error", detail: String(errs[0]).slice(0, 200) };
+  if (errs && errs.length) {
+    const msg = String(errs[0]);
+    if (/too many requests|rate limit/i.test(msg)) return { error: "rate_limited", detail: "وصلنا حد الطلبات بالدقيقة. استنى دقيقة وجرّب مرة ثانية." };
+    return { error: "football_api_error", detail: msg.slice(0, 200) };
+  }
+  await cache.put(cacheKey, new Response(JSON.stringify(j), { headers: { "Cache-Control": "max-age=600" } }));
   return { data: j };
 }
 const seasonOf = (d) => (d.getUTCMonth() >= 6 ? d.getUTCFullYear() : d.getUTCFullYear() - 1);
