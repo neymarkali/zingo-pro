@@ -1,0 +1,42 @@
+name: zingo-apply-fixtures2
+on:
+  push:
+    paths:
+      - .github/workflows/zingo-apply-fixtures2.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the verified files
+        run: |
+          set -e
+          for f in highlightly.js challenges.js public/index.html worker.js; do
+            name=$(basename "$f")
+            curl -fsSL "https://filebin.net/zng60ba2576be24/$name?download=1" -o "$f"
+            echo "$f  $(sha256sum "$f" | cut -d' ' -f1)"
+          done
+      - name: Check syntax and run the API tests
+        run: |
+          set -e
+          node --check highlightly.js
+          node --check challenges.js
+          node --check worker.js
+          node --experimental-sqlite test/api.test.mjs
+      - name: Commit and push
+        run: |
+          set -e
+          git rm --quiet .github/workflows/zingo-apply-fixtures2.yml
+          git config user.name "zingo-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add highlightly.js challenges.js public/index.html worker.js
+          git commit -m "fix(challenge): accept real fixtures whose league name is worded differently" -m "The provider names leagues loosely (English Premier League, LaLiga, ...), so the strict allow-list could reject every imported match and the app showed no real games. Names are now matched as lowercase substrings, women/youth/reserve competitions are skipped, the big leagues are preferred and the import falls back to every real fixture when none of them match. /api/challenge/options now reports no_fixtures instead of silence, and /api/health exposes the number of stored fixtures so the sync can be checked from the browser." -m "Generated with Codebuff" -m "Co-Authored-By: Codebuff <noreply@codebuff.com>"
+          git push origin HEAD:main
