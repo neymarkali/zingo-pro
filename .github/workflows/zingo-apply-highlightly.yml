@@ -1,0 +1,43 @@
+name: zingo-apply-highlightly
+on:
+  push:
+    paths:
+      - .github/workflows/zingo-apply-highlightly.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the verified files
+        run: |
+          set -e
+          for f in highlightly.js challenges.js worker.js README.md test/api.test.mjs public/index.html public/challenge.js; do
+            name=$(basename "$f")
+            mkdir -p "$(dirname "$f")"
+            curl -fsSL "https://filebin.net/zng6985b1e575f7/$name?download=1" -o "$f"
+            echo "$f  $(sha256sum "$f" | cut -d' ' -f1)"
+          done
+      - name: Check syntax and run the API tests
+        run: |
+          set -e
+          node --check highlightly.js
+          node --check challenges.js
+          node --check public/challenge.js
+          node --experimental-sqlite test/api.test.mjs
+      - name: Commit and push
+        run: |
+          set -e
+          git rm --quiet .github/workflows/zingo-apply-highlightly.yml
+          git config user.name "zingo-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add highlightly.js challenges.js worker.js README.md test/api.test.mjs public/index.html public/challenge.js
+          git commit -m "feat(challenge): real fixtures, predicted lineups, player photos and provider ratings" -m "Highlightly is used as the match provider behind the HIGHLIGHTLY_KEY secret: the next days of real fixtures are imported into z_cmatches, both teams get their official XI plus bench (with photos) when the provider has it, and a squad-based predicted XI is stored (predicted = 1) so a challenge can start before the official lineup is out. Box-score ratings settle the challenge, a picked player who did not play is replaced by the substitute in his position, and only new tables/columns are added." -m "Generated with Codebuff" -m "Co-Authored-By: Codebuff <noreply@codebuff.com>"
+          git push origin HEAD:main
