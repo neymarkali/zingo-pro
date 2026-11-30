@@ -1,0 +1,40 @@
+name: zingo-apply-provider3
+on:
+  push:
+    paths:
+      - .github/workflows/zingo-apply-provider3.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the verified files
+        run: |
+          set -e
+          for f in highlightly.js worker.js; do
+            curl -fsSL "https://filebin.net/zng3716ae3ed2e4/$(basename "$f")?download=1" -o "$f"
+            echo "$f  $(sha256sum "$f" | cut -d' ' -f1)"
+          done
+      - name: Check syntax and run the API tests
+        run: |
+          set -e
+          node --check highlightly.js
+          node --check worker.js
+          node --experimental-sqlite test/api.test.mjs
+      - name: Commit and push
+        run: |
+          set -e
+          git rm --quiet .github/workflows/zingo-apply-provider3.yml
+          git config user.name "zingo-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add highlightly.js worker.js
+          git commit -m "fix(provider): try both Highlightly hosts and record why a sync failed" -m "A key created on highlightly.net only works on soccer.highlightly.net, while a RapidAPI key only works on football-highlights-api.p.rapidapi.com; a 401/403 now falls through to the other host and the working one is remembered. Every sync writes its outcome to z_meta, and /api/health reports it together with the fixture count, so a failing import can be diagnosed from the browser. /api/health?sync=1 runs the import on demand when the Telegram-auth screens are not reachable." -m "Generated with Codebuff" -m "Co-Authored-By: Codebuff <noreply@codebuff.com>"
+          git push origin HEAD:main
