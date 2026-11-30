@@ -304,7 +304,8 @@ async function checkAchievements(env, tg) {
   const lvl = levelFromXp(xpRow ? xpRow.xp : 0).level;
   for (const [frame, rule] of Object.entries(FRAME_RULES)) {
     if (owned.has(frame)) continue;
-    const earned = rule.level ? lvl >= rule.level : ACHIEVEMENTS[rule.achievement].need(stats);
+    if (rule.tier == "admin") continue; // admin_crown is never earned by the engine
+    const earned = rule.level != null ? lvl >= rule.level : ACHIEVEMENTS[rule.achievement].need(stats);
     if ((rule.tier === "free" || ever.has(rule.tier)) && earned) {
       await env.DB.prepare("INSERT OR IGNORE INTO z_awards (tg,frame,round_id) VALUES (?,?,NULL)").bind(tg, frame).run();
     }
@@ -573,34 +574,8 @@ async function adminDeleteRound(env, b) {
   return json({ ok: true });
 }
 
-// ---------- API-Football v3 (fixtures and final scores) ----------
-// Key: APIF_KEY, or FOOTBALL_DATA_TOKEN (kept for the existing secret name).
-const LEAGUES = { PL: 39, PD: 140, SA: 135 };
-const FINISHED = new Set(["FT", "AET", "PEN"]);
-async function apif(env, path) {
-  const key = env.APIF_KEY || env.FOOTBALL_DATA_TOKEN;
-  if (!key) return { error: "no_football_token" };
-  // Serve repeated requests from the edge cache for 10 minutes, so admin clicks don't burn the per-minute quota.
-  const cache = caches.default;
-  const cacheKey = new Request("https://zingo-cache.internal" + path);
-  const hit = await cache.match(cacheKey);
-  if (hit) return { data: await hit.json() };
-  const r = await fetch("https://v3.football.api-sports.io" + path, { headers: { "x-apisports-key": key } });
-  if (!r.ok) return { error: "football_api_" + r.status };
-  const j = await r.json().catch(() => null);
-  if (!j) return { error: "football_api_bad_json" };
-  const errs = j.errors && (Array.isArray(j.errors) ? j.errors : Object.values(j.errors));
-  if (errs && errs.length) {
-    const msg = String(errs[0]);
-    if (/request limit|for the day|daily|per day/i.test(msg)) return { error: "daily_limit", detail: "خلص حد الطلبات اليومي للمفتاح. بيتجدد بمنتصف الليل (UTC). الرسالة الأصلية: " + msg.slice(0, 160) };
-    if (/too many requests|rate limit|per minute/i.test(msg)) return { error: "rate_limited", detail: "وصلنا حد الطلبات بالدقيقة. الرسالة الأصلية: " + msg.slice(0, 160) };
-    return { error: "football_api_error", detail: msg.slice(0, 200) };
-  }
-  await cache.put(cacheKey, new Response(JSON.stringify(j), { headers: { "Cache-Control": "max-age=600" } }));
-  return { data: j };
-}
-const seasonOf = (d) => (d.getUTCMonth() >= 6 ? d.getUTCFullYear() : d.getUTCFullYear() - 1);
-// ---- football-data.org (free tier: PL, PD, SA, current season) ----
+// ---------- football-data.org (fixtures and final scores) ----------
+// Key: FOOTBALL_DATA_ORG_TOKEN.
 const FD_CODE = { PL: "PL", PD: "PD", SA: "SA" };
 async function fdo(env, path) {
   const key = env.FOOTBALL_DATA_ORG_TOKEN;
@@ -735,7 +710,7 @@ export default {
     if (url.pathname === "/api/health") {
       // bot ids (digits before ":") are public; they let you compare with the bot you open the app from
       const ids = botTokens(env).map((t) => t.split(":")[0]);
-      return json({ ok: true, auth: ids.length > 0, football: Boolean(env.APIF_KEY || env.FOOTBALL_DATA_TOKEN), bot_ids: ids });
+      return json({ ok: true, auth: ids.length > 0, football: Boolean(env.FOOTBALL_DATA_ORG_TOKEN), bot_ids: ids });
     }
     try {
       await ensureSchema(env);
