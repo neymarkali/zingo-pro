@@ -225,11 +225,13 @@ async function advance(env, ch) {
   if (ch.status === "waiting") {
     if (now() >= Number(ch.kickoff)) return cancel(env, ch, "no_opponent");
   }
-  if (ch.status === "waiting" || ch.status === "drafting") {
-    if (now() >= Number(ch.lineup_deadline) && !(await lineupsPosted(env, ch.match_id))) return cancel(env, ch, "no_lineup");
-  }
   // the draft must be finished and locked before kickoff
   if (ch.status === "drafting" && now() >= Number(ch.kickoff)) return cancel(env, ch, "match_started");
+  if (ch.status === "waiting" || ch.status === "drafting") {
+    // The XI may be the predicted one, so keep the challenge alive until the match is
+    // about to start; earlier cancels just because the official lineup is not out yet.
+    if (now() >= Number(ch.kickoff) - 15 * 60 && !(await lineupsPosted(env, ch.match_id))) return cancel(env, ch, "no_lineup");
+  }
   if (ch.status === "drafting") ch = await autoPlay(env, ch);
   if (ch.status === "locked") ch = await settleIfReady(env, ch);
   return ch;

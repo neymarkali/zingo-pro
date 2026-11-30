@@ -147,9 +147,31 @@ globalThis.fetch = async (u, o) => {
     const empty = { id: HOME_ID, name: "Home FC", logo: "https://img/home.png", formation: "", initialLineup: [], substitutes: [] };
     return new Response(JSON.stringify({ homeTeam: empty, awayTeam: { ...empty, id: AWAY_ID } }), { status: 200 });
   }
-  if (p === "/players") {
+  if (p === "/last-five-games") {
     const teamId = Number(url.searchParams.get("teamId"));
-    return new Response(JSON.stringify({ data: teamId === HOME_ID ? HOME_SQ : AWAY_SQ }), { status: 200 });
+    return new Response(JSON.stringify([{
+      id: 880000 + teamId, round: "Regular Season - 10", date: new Date(Date.now() - 5 * 86400e3).toISOString(),
+      league: { id: 133, season: 2026, name: "Premier League", logo: "https://img/league.png" },
+      homeTeam: { id: HOME_ID, name: "Home FC", logo: "https://img/home.png" },
+      awayTeam: { id: AWAY_ID, name: "Away FC", logo: "https://img/away.png" },
+      state: { description: "Finished", clock: 90, score: { current: "1 - 0" } },
+    }]), { status: 200 });
+  }
+  if (p.startsWith("/lineups/887")) {
+    const team = (id, name, logo, list) => {
+      const rows = [
+        list.filter((x) => x.position === "Goalkeeper").slice(0, 1),
+        list.filter((x) => x.position === "Defender").slice(0, 4),
+        list.filter((x) => x.position === "Midfielder").slice(0, 3),
+        list.filter((x) => x.position === "Forward").slice(0, 3),
+      ];
+      const starters = new Set(rows.flat().map((x) => x.id));
+      return { id, name, logo, formation: "4-3-3", initialLineup: rows, substitutes: list.filter((x) => !starters.has(x.id)) };
+    };
+    return new Response(JSON.stringify({
+      homeTeam: team(HOME_ID, "Home FC", "https://img/home.png", HOME_SQ),
+      awayTeam: team(AWAY_ID, "Away FC", "https://img/away.png", AWAY_SQ),
+    }), { status: 200 });
   }
   if (p === `/box-score/${CMID}`) {
     const mk = (list, ratingOf) => list.map((x) => ({
@@ -349,7 +371,7 @@ assert.equal(aView.mine + aView.opp, 146.5);
 assert.equal((await call("/api/challenge/captain", { user: "2", body: { challenge_id: c1.id, player_id: aPicks[0] } })).error, "challenge_closed");
 assert.equal((await call("/api/ranking?tier=free&id=" + crd.round_id, { user: "2" })).rows.length, 0, "a challenge never enters the weekly ranking");
 
-// cancellation: nobody joined before kickoff / no lineups before the deadline
+// cancellation: nobody joined before kickoff / still no XI (not even predicted) right before it
 const ck2 = Math.floor(Date.now() / 1000) + 5 * 3600;
 await call("/api/admin/round", { body: { tier: "free", title: "بلا تشكيلة", lock_at: ck2, matches: [{ home: "NOH", away: "NOA", kickoff: ck2 }] } });
 const nm = (await call("/api/round?tier=free", { user: "2" })).matches[0].id;
@@ -358,7 +380,7 @@ sql.prepare("UPDATE z_challenges SET kickoff=? WHERE id=?").run(t0 - 5, c2.id);
 assert.equal((await call("/api/challenge/state?id=" + c2.id, { user: "2" })).challenge.cancel_reason, "no_opponent");
 const c3 = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
 await call("/api/challenge/join", { user: "4", body: { code: c3.code } });
-sql.prepare("UPDATE z_challenges SET lineup_deadline=? WHERE id=?").run(t0 - 5, c3.id);
+sql.prepare("UPDATE z_challenges SET kickoff=?, lineup_deadline=? WHERE id=?").run(t0 + 600, t0 - 5, c3.id);
 assert.equal((await call("/api/challenge/state?id=" + c3.id, { user: "4" })).challenge.cancel_reason, "no_lineup");
 assert.equal((await call("/api/challenge/create", { user: "2", body: { match_id: nm + 999 } })).error, "match_not_found");
 // cancellation: the draft was still open at kickoff

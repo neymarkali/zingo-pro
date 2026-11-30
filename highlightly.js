@@ -157,76 +157,102 @@ async function storeTeam(env, matchId, side, teamId, players, { predicted, logo 
   if (stmts.length) await env.DB.batch(stmts);
 }
 
-// Build a probable XI from the squad when the official lineup is not out yet.
-async function predictedFromSquad(env, cm, side, teamId, logo) {
+// The provider only publishes players inside a match lineup, and an official lineup
+// appears 40 minutes before kickoff. Before that the predicted XI is the team's most
+// recent finished match, cached per team so a day of usage stays inside the free quota.
+async function savedXi(env, teamId) {
+  try {
+    const r = await env.DB.prepare("SELECT lineup, updated_at FROM z_squad_cache WHERE team_id=?").bind(teamId).first();
+    if (!r || !r.lineup || now() - Number(r.updated_at) > 7 * 86400) return null;
+    const p = JSON.parse(r.lineup);
+    return Array.isArray(p) && p.length >= 11 ? p : null;
+  } catch (e) { return null; }
+}
+async function saveXi(env, teamId, players) {
+  try {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_squad_cache (team_id INTEGER PRIMARY KEY, lineup TEXT, updated_at INTEGER)").run();
+    await env.DB.prepare(
+      "INSERT INTO z_squad_cache (team_id,lineup,updated_at) VALUES (?,?,?) ON CONFLICT(team_id) DO UPDATE SET lineup=excluded.lineup, updated_at=excluded.updated_at"
+    ).bind(teamId, JSON.stringify(players), now()).run();
+  } catch (e) { /* the challenge still works without the cache */ }
+}
+
+async function predictedFromHistory(env, cm, side, teamId, logo) {
   if (!teamId) return 0;
-  const r = await hl(env, "/players", { params: { teamId, limit: 100 }, cacheMin: 60 * 6 });
-  if (r.error) return 0;
-  const squad = (r.data.data || []).map((p) => ({
-    id: p.id, name: p.name || p.fullName, position: normPos(p.position || p.positions),
-    number: p.shirtNumber != null ? p.shirtNumber : p.number, photo: p.logo || p.image || logo || null,
-  })).filter((p) => p.name);
-  if (!squad.length) return 0;
-  const want = { GK: 1, DEF: 4, MID: 3, FWD: 3 };
-  const used = new Set();
-  const picked = [];
-  for (const pos of ["GK", "DEF", "MID", "FWD"]) {
-    for (const p of squad) {
-      if (picked.length >= 11) break;
-      if (used.has(p.id) || p.position !== pos) continue;
-      if (picked.filter((x) => x.position === pos).length >= want[pos]) break;
-      used.add(p.id);
-      picked.push({ ...p, starter: true });
-    }
+  let xi = await savedXi(env, teamId);
+  if (!xi) {
+    const last = await hl(env, "/last-five-games", { params: { teamId }, cacheMin: 60 * 12 });
+    if (last.error) return 0;
+    const games = Array.isArray(last.data) ? last.data : (last.data && last.data.data) || [];
+    const finished = games.filter((g) =>
+      String((g.state && g.state.description) || "").startsWith("Finished") && Number(g.id) !== Number(cm.id));
+    if (!finished.length) return 0;
+    finished.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+    const lg = await hl(env, "/lineups/" + finished[0].id, { cacheMin: 60 * 24 });
+    if (lg.error) return 0;
+    const body = lg.data && lg.data.data ? lg.data.data : lg.data;
+    const block = [body && body.homeTeam, body && body.awayTeam].find((t) => t && Number(t.id) === Number(teamId));
+    if (!block) return 0;
+    const { starters, subs } = flatten(block);
+    if (starters.length < 11) return 0;
+    xi = [
+      ...starters.map((p) => ({ id: p.id, name: p.name, position: p.position, number: p.number, starter: 1 })),
+      ...subs.map((p) => ({ id: p.id, name: p.name, position: p.position, number: p.number, starter: 0 })),
+    ];
+    await saveXi(env, teamId, xi);
   }
-  for (const p of squad) {
-    if (picked.length >= 11) break;
-    if (used.has(p.id)) continue;
-    used.add(p.id);
-    picked.push({ ...p, starter: true, position: p.position || "MID" });
-  }
-  if (picked.length < 11) return 0;
-  const bench = squad.filter((p) => !used.has(p.id)).slice(0, 7).map((p) => ({ ...p, starter: false }));
-  await storeTeam(env, cm.id, side, teamId, [...picked, ...bench], { predicted: true, logo });
+  const players = xi.map((p) => ({ id: p.id, name: p.name, position: p.position, number: p.number, starter: !!p.starter }));
+  if (players.filter((p) => p.starter).length < 11) return 0;
+  await storeTeam(env, cm.id, side, teamId, players, { predicted: true, logo });
   return 11;
 }
 
-// Make sure both teams have XI players stored. Official lineup first, squad-based prediction otherwise.
+// Make sure both teams have XI players stored: the official lineup when it is out,
+// the predicted XI from each team's last match before that.
 export async function prepareLineups(env, cm, { force = false } = {}) {
   if (!cm || !hasProvider(env)) return { error: "no_highlightly_key" };
   const count = await env.DB.prepare(
-    "SELECT team, SUM(starter) AS n FROM z_match_lineups WHERE match_id=? GROUP BY team"
+    "SELECT team, SUM(starter) AS n, SUM(predicted) AS p FROM z_match_lineups WHERE match_id=? GROUP BY team"
   ).bind(cm.id).all();
   const rows = count.results || [];
   const got = (side) => (rows.find((x) => x.team === side) || {}).n || 0;
-  if (!force && cm.lineups_at && got("home") >= 11 && got("away") >= 11) return { ok: true, cached: true };
+  const ready = got("home") >= 11 && got("away") >= 11;
+  const official = ready && !rows.some((x) => Number(x.p) > 0);
+  if (ready && official) return { ok: true, cached: true };
+  if (!force && cm.lineups_at && now() - Number(cm.lineups_at) < 600) return { ok: true, cached: true, pending: !ready };
 
-  const r = await hl(env, "/lineups/" + cm.id, { cacheMin: 3 });
-  let predicted = false;
   let filled = 0;
-  if (!r.error && r.data) {
-    for (const [side, team, id] of [["home", r.data.homeTeam, cm.home_id], ["away", r.data.awayTeam, cm.away_id]]) {
-      const { starters, subs } = flatten(team);
-      if (starters.length >= 11) {
-        const players = [
-          ...starters.map((p) => ({ ...p, starter: true })),
-          ...subs.map((p) => ({ ...p, starter: false })),
-        ];
-        await storeTeam(env, cm.id, side, id, players, { predicted: false, logo: team && team.logo });
-        filled++;
+  // The published XI only exists from 40 minutes before kickoff; do not spend a request before that.
+  if ((Number(cm.kickoff) - now()) / 60 <= 45) {
+    const r = await hl(env, "/lineups/" + cm.id, { cacheMin: 5 });
+    if (!r.error && r.data) {
+      const body = r.data.data && (r.data.data.homeTeam || r.data.data.awayTeam) ? r.data.data : r.data;
+      for (const [side, team, id] of [["home", body.homeTeam, cm.home_id], ["away", body.awayTeam, cm.away_id]]) {
+        const { starters, subs } = flatten(team);
+        if (starters.length >= 11) {
+          const players = [
+            ...starters.map((p) => ({ ...p, starter: true })),
+            ...subs.map((p) => ({ ...p, starter: false })),
+          ];
+          await storeTeam(env, cm.id, side, id, players, { predicted: false, logo: team && team.logo });
+          filled++;
+        }
       }
     }
-    predicted = filled === 0;
   }
+  let predicted = false;
   if (filled < 2) {
     for (const [side, id, logo] of [["home", cm.home_id, cm.home_logo], ["away", cm.away_id, cm.away_logo]]) {
-      if (got(side) >= 11 && !predicted) continue;
-      await predictedFromSquad(env, cm, side, id, logo);
+      if (got(side) >= 11) continue;
+      await predictedFromHistory(env, cm, side, id, logo);
     }
     predicted = true;
   }
   await env.DB.prepare("UPDATE z_cmatches SET lineups_at=? WHERE id=?").bind(now(), cm.id).run();
-  return { ok: true, predicted };
+  const after = (await env.DB.prepare(
+    "SELECT team, SUM(starter) AS n FROM z_match_lineups WHERE match_id=? GROUP BY team"
+  ).bind(cm.id).all()).results || [];
+  return { ok: true, predicted, ready: after.filter((x) => Number(x.n) >= 11).length >= 2 };
 }
 
 // Diagnostic for /api/health?lineup=1: why a match has (or has not) an XI ready.
@@ -240,28 +266,17 @@ export async function diagnoseLineups(env, matchId = 0) {
     "SELECT team, SUM(starter) AS starters, SUM(predicted) AS predicted, COUNT(*) AS total FROM z_match_lineups WHERE match_id=? GROUP BY team"
   ).bind(m.id).all()).results || [];
   const lprobe = await hl(env, "/lineups/" + m.id);
-  const rawSquad = async (teamId) => {
+  const history = async (teamId) => {
     if (!teamId) return { error: "no_team_id" };
-    const out = [];
-    for (const b of BASES) {
-      const url = b.url + "/players?" + new URLSearchParams({ teamId, limit: 100 }).toString();
-      try {
-        const r = await fetch(url, { headers: { "x-rapidapi-key": env.HIGHLIGHTLY_KEY, Accept: "application/json", ...b.headers } });
-        const body = await r.text().catch(() => "");
-        out.push({ base: b.url, status: r.status, body: body.slice(0, 220) });
-      } catch (e) { out.push({ base: b.url, error: "network" }); }
-    }
-    return out;
-  };
-  const squad = async (teamId) => {
-    if (!teamId) return { error: "no_team_id" };
-    const r = await hl(env, "/players", { params: { teamId, limit: 100 } });
+    const r = await hl(env, "/last-five-games", { params: { teamId } });
     if (r.error) return { error: r.error };
-    const arr = Array.isArray(r.data) ? r.data : (r.data && (r.data.data || r.data.players)) || [];
-    const p = arr[0] || null;
+    const games = Array.isArray(r.data) ? r.data : (r.data && r.data.data) || [];
+    const last = games.filter((g) => String((g.state && g.state.description) || "").startsWith("Finished"))
+      .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))[0] || null;
     return {
-      count: arr.length,
-      sample: p && { id: p.id, name: p.name || p.fullName, position: p.position, number: p.shirtNumber != null ? p.shirtNumber : p.number, photo: !!(p.logo || p.image) },
+      count: games.length,
+      last: last && { id: last.id, date: last.date, home: last.homeTeam && last.homeTeam.name, away: last.awayTeam && last.awayTeam.name },
+      cached: Boolean(await savedXi(env, teamId)),
     };
   };
   return {
@@ -269,9 +284,8 @@ export async function diagnoseLineups(env, matchId = 0) {
     prep, rows,
     probes: {
       lineups: lprobe.error ? { error: lprobe.error } : { ok: true },
-      squad_home: await squad(m.home_id),
-      squad_away: await squad(m.away_id),
-      raw_home: await rawSquad(m.home_id),
+      history_home: await history(m.home_id),
+      history_away: await history(m.away_id),
     },
   };
 }
