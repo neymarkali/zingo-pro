@@ -240,6 +240,19 @@ export async function diagnoseLineups(env, matchId = 0) {
     "SELECT team, SUM(starter) AS starters, SUM(predicted) AS predicted, COUNT(*) AS total FROM z_match_lineups WHERE match_id=? GROUP BY team"
   ).bind(m.id).all()).results || [];
   const lprobe = await hl(env, "/lineups/" + m.id);
+  const rawSquad = async (teamId) => {
+    if (!teamId) return { error: "no_team_id" };
+    const out = [];
+    for (const b of BASES) {
+      const url = b.url + "/players?" + new URLSearchParams({ teamId, limit: 100 }).toString();
+      try {
+        const r = await fetch(url, { headers: { "x-rapidapi-key": env.HIGHLIGHTLY_KEY, Accept: "application/json", ...b.headers } });
+        const body = await r.text().catch(() => "");
+        out.push({ base: b.url, status: r.status, body: body.slice(0, 220) });
+      } catch (e) { out.push({ base: b.url, error: "network" }); }
+    }
+    return out;
+  };
   const squad = async (teamId) => {
     if (!teamId) return { error: "no_team_id" };
     const r = await hl(env, "/players", { params: { teamId, limit: 100 } });
@@ -258,6 +271,7 @@ export async function diagnoseLineups(env, matchId = 0) {
       lineups: lprobe.error ? { error: lprobe.error } : { ok: true },
       squad_home: await squad(m.home_id),
       squad_away: await squad(m.away_id),
+      raw_home: await rawSquad(m.home_id),
     },
   };
 }
