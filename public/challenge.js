@@ -236,7 +236,7 @@
   }[c.status] || '');
   const cancelText = (r) => ({
     no_opponent: 'صديقك ما دخل قبل بداية المباراة، فانلغى التحدي.',
-    no_lineup: 'ما نزلت التشكيلة الرسمية قبل الموعد المحدد، فانلغى التحدي.',
+    no_lineup: 'ما قدرنا نجهز التشكيلة (الرسمية أو المتوقعة) قبل الموعد المحدد، فانلغى التحدي.',
     match_started: 'بلّشت المباراة قبل ما تكمّل الاختيارات، فانلغى التحدي.',
     cancelled: 'انلغى التحدي.',
   }[r] || 'انلغى التحدي.');
@@ -268,7 +268,7 @@
     const ms = fn.opts || [];
     return `<div class="stack">
       <div class="row"><button class="ibtn" data-a="chback">‹</button><div class="h2 grow">اختر المباراة</div></div>
-      <div class="card stack"><div class="sm mute" style="margin:0">التشكيلة لازم تكون نازلة قبل بداية المباراة بساعة، وإذا ما نزلت ينلغى التحدي.</div></div>
+      <div class="card stack"><div class="sm mute" style="margin:0">بتلعب على التشكيلة المتوقعة، وإذا نزلت الرسمية قبل بداية المباراة بساعة بتتحدّث تلقائياً. إذا ما قدرنا نجهز أي تشكيلة ينلغى التحدي.</div></div>
       ${ms.length ? ms.map((m) => `<button class="card" style="text-align:start" data-a="chmatch" data-v="${m.id}" data-src="${esc(m.src || 'match')}">
           <div class="ch-match">
             <span class="row" style="gap:6px">${m.home_logo ? `<img class="tlogo" src="${esc(m.home_logo)}" alt="" loading="lazy">` : ''}${esc(m.home)}</span>

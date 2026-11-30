@@ -229,6 +229,39 @@ export async function prepareLineups(env, cm, { force = false } = {}) {
   return { ok: true, predicted };
 }
 
+// Diagnostic for /api/health?lineup=1: why a match has (or has not) an XI ready.
+export async function diagnoseLineups(env, matchId = 0) {
+  const m = matchId
+    ? await providerMatch(env, matchId)
+    : await env.DB.prepare("SELECT * FROM z_cmatches WHERE kickoff > ? ORDER BY kickoff LIMIT 1").bind(now()).first();
+  if (!m) return { error: "no_match" };
+  const prep = await prepareLineups(env, m, { force: true }).catch((e) => ({ error: String(e) }));
+  const rows = (await env.DB.prepare(
+    "SELECT team, SUM(starter) AS starters, SUM(predicted) AS predicted, COUNT(*) AS total FROM z_match_lineups WHERE match_id=? GROUP BY team"
+  ).bind(m.id).all()).results || [];
+  const lprobe = await hl(env, "/lineups/" + m.id);
+  const squad = async (teamId) => {
+    if (!teamId) return { error: "no_team_id" };
+    const r = await hl(env, "/players", { params: { teamId, limit: 100 } });
+    if (r.error) return { error: r.error };
+    const arr = Array.isArray(r.data) ? r.data : (r.data && (r.data.data || r.data.players)) || [];
+    const p = arr[0] || null;
+    return {
+      count: arr.length,
+      sample: p && { id: p.id, name: p.name || p.fullName, position: p.position, number: p.shirtNumber != null ? p.shirtNumber : p.number, photo: !!(p.logo || p.image) },
+    };
+  };
+  return {
+    match: { id: m.id, home: m.home, away: m.away, home_id: m.home_id, away_id: m.away_id, kickoff: m.kickoff, lineups_at: m.lineups_at },
+    prep, rows,
+    probes: {
+      lineups: lprobe.error ? { error: lprobe.error } : { ok: true },
+      squad_home: await squad(m.home_id),
+      squad_away: await squad(m.away_id),
+    },
+  };
+}
+
 // ---------- ratings ----------
 export async function syncRatings(env, cm) {
   if (!cm || !hasProvider(env)) return { error: "no_highlightly_key" };
