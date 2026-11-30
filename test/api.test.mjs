@@ -119,6 +119,103 @@ assert.equal((await call("/api/admin/round/delete", { body: { round_id: rd.round
 const empty = await call("/api/admin/round", { body: { tier: "free", title: "x", lock_at: lock, matches: ms } });
 assert.equal((await call("/api/admin/round/delete", { body: { round_id: empty.round_id } })).ok, true);
 
+
+// ---------- real fixtures provider (Highlightly, mocked) ----------
+const realFetch = globalThis.fetch;
+env.HIGHLIGHTLY_KEY = "HL_KEY";
+const CMID = 900001, HOME_ID = 7001, AWAY_ID = 7002;
+const squad = (side, teamId) => {
+  const pos = ["Goalkeeper", "Defender", "Defender", "Defender", "Defender", "Defender", "Midfielder", "Midfielder", "Midfielder", "Midfielder", "Forward", "Forward", "Forward", "Forward"];
+  return pos.map((p, i) => ({ id: teamId * 100 + i, name: `${side} player ${i + 1}`, position: p, shirtNumber: i + 1, logo: `https://img/${side}${i}.png` }));
+};
+const HOME_SQ = squad("home", HOME_ID), AWAY_SQ = squad("away", AWAY_ID);
+const cmatch = {
+  id: CMID, round: "Regular Season", date: new Date(Date.now() + 3600e3).toISOString(),
+  league: { id: 133, season: 2026, name: "Premier League", logo: "https://img/league.png" },
+  homeTeam: { id: HOME_ID, name: "Home FC", logo: "https://img/home.png" },
+  awayTeam: { id: AWAY_ID, name: "Away FC", logo: "https://img/away.png" },
+  state: { description: "Not started", score: { current: null } },
+};
+globalThis.fetch = async (u, o) => {
+  const url = new URL(String(u));
+  assert.equal(url.origin, "https://soccer.highlightly.net", "only the football provider is called");
+  assert.equal(o.headers["x-rapidapi-key"], "HL_KEY");
+  const p = url.pathname;
+  if (p === "/matches") return new Response(JSON.stringify({ data: [cmatch], pagination: {} }), { status: 200 });
+  if (p === `/matches/${CMID}`) return new Response(JSON.stringify({ data: { ...cmatch, state: { description: "Finished", score: { current: "2 - 1" } } } }), { status: 200 });
+  if (p === `/lineups/${CMID}`) {
+    const empty = { id: HOME_ID, name: "Home FC", logo: "https://img/home.png", formation: "", initialLineup: [], substitutes: [] };
+    return new Response(JSON.stringify({ homeTeam: empty, awayTeam: { ...empty, id: AWAY_ID } }), { status: 200 });
+  }
+  if (p === "/players") {
+    const teamId = Number(url.searchParams.get("teamId"));
+    return new Response(JSON.stringify({ data: teamId === HOME_ID ? HOME_SQ : AWAY_SQ }), { status: 200 });
+  }
+  if (p === `/box-score/${CMID}`) {
+    const mk = (list, ratingOf) => list.map((x) => ({
+      id: x.id, name: x.name, position: x.position, shirtNumber: x.shirtNumber, logo: x.logo,
+      matchRating: ratingOf(x), isSubstitute: false, minutesPlayed: 90,
+      statistics: [{ goalsScored: 0, assists: 0, cardsYellow: 0, cardsRed: 0 }],
+    }));
+    return new Response(JSON.stringify([
+      { team: { id: HOME_ID, name: "Home FC" }, players: mk(HOME_SQ, (x) => (x.name === "home player 2" ? null : x.position === "Forward" ? 9 : x.name === "home player 6" ? 7 : 8)) },
+      { team: { id: AWAY_ID, name: "Away FC" }, players: mk(AWAY_SQ, (x) => (x.position === "Forward" ? 9 : 8)) },
+    ]), { status: 200 });
+  }
+  throw new Error("unexpected provider path " + p);
+};
+
+const hopts = await call("/api/challenge/options", { user: "2" });
+assert.equal(hopts.provider, true);
+const hcm = hopts.matches.find((m) => m.id === CMID);
+assert.ok(hcm && hcm.src === "cmatch", "real fixture listed");
+assert.equal(hcm.home, "Home FC");
+const hch = await call("/api/challenge/create", { user: "2", body: { match_id: CMID, src: "cmatch" } });
+assert.equal(hch.ok, true);
+const hjoin = await call("/api/challenge/join", { user: "4", body: { code: hch.code } });
+assert.equal(hjoin.challenge.status, "drafting");
+assert.equal(hjoin.lineups.home.filter((p) => p.starter).length, 11, "predicted XI for the home team");
+assert.equal(hjoin.lineups.away.filter((p) => p.starter).length, 11, "predicted XI for the away team");
+assert.equal(hjoin.challenge.match.predicted, true, "lineup marked as predicted");
+assert.ok(hjoin.lineups.home[0].photo, "player photo carried from the provider");
+const hpicks = (u, id) => call("/api/challenge/pick", { user: u, body: { challenge_id: hch.id, player_id: id } });
+const hstate = async () => (await call("/api/challenge/state?id=" + hch.id, { user: "2" })).challenge;
+const CHPOS = ["GK", "DEF", "DEF", "DEF", "DEF", "MID", "MID", "MID", "FWD", "FWD", "FWD"];
+const taken = new Set();
+for (let i = 0; i < 22; i++) {
+  const full = await call("/api/challenge/state?id=" + hch.id, { user: "2" });
+  const s2 = full.challenge;
+  if (s2.me.count >= 11 && s2.opp.count >= 11) break;
+  const u = s2.turn === "a" ? "2" : "4";
+  const need = CHPOS[s2.turn === "a" ? s2.me.count : s2.opp.count];
+  const next = [...full.lineups.home, ...full.lineups.away].find((x) => x.starter && x.position === need && !taken.has(x.player_id));
+  assert.ok(next, "a free " + need + " is available");
+  taken.add(next.player_id);
+  const rr = await hpicks(u, next.player_id);
+  assert.equal(rr.ok, true, "provider draft pick " + next.player_id + " -> " + JSON.stringify(rr).slice(0,120));
+}
+const hfull = await hstate();
+assert.equal(hfull.me.count, 11); assert.equal(hfull.opp.count, 11);
+const hA = hfull.me.picks.map((p) => p.player_id), hB = hfull.opp.picks.map((p) => p.player_id);
+const hNulled = hA[1]; // a defender of the home team
+assert.equal((await call("/api/challenge/captain", { user: "2", body: { challenge_id: hch.id, player_id: hA[0] } })).ok, true);
+assert.equal((await call("/api/challenge/captain", { user: "4", body: { challenge_id: hch.id, player_id: hB[8] } })).ok, true);
+await call("/api/challenge/lock", { user: "2", body: { challenge_id: hch.id } });
+assert.equal((await call("/api/challenge/lock", { user: "4", body: { challenge_id: hch.id } })).challenge.status, "locked");
+sql.prepare("UPDATE z_cmatches SET kickoff=? WHERE id=?").run(t0 - 120, CMID);
+assert.equal((await call("/api/admin/sync", { user: "2", body: {} })).s, 403, "sync is admin only");
+const hs = await call("/api/admin/sync", { body: {} });
+assert.equal(hs.ok, true);
+const hres = (await call("/api/challenge/state?id=" + hch.id, { user: "2" })).challenge;
+assert.equal(hres.status, "settled", "settled from the provider ratings");
+assert.equal(hres.result.mine, 98, "A: the missing defender is replaced by a 7, forwards 9, the 8 captain counted twice");
+assert.equal(hres.result.opp, 100, "B: forwards 9, the 9 captain counted twice");
+assert.equal(hres.result.winner, "b");
+assert.equal(hres.me.picks[1].rating, 7, "the missing defender is replaced by the substitute in his position");
+assert.ok(hres.me.picks[0].photo, "rating sync keeps the player photo");
+delete env.HIGHLIGHTLY_KEY;
+globalThis.fetch = realFetch;
+
 // football-data.org (stubbed)
 globalThis.fetch = async (u, o) => {
   u = String(u);

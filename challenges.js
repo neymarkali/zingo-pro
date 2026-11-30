@@ -4,7 +4,14 @@
 // Points come from the match ratings; the captain counts twice. Challenge results never
 // touch the weekly ranking, XP or achievements.
 
+import { hasProvider, syncFixtures, prepareLineups, syncRatings, providerMatch, upcoming as providerUpcoming, dueForRatings } from "./highlightly.js";
+
 export const CHALLENGE_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS z_cmatches (
+    id INTEGER PRIMARY KEY, league TEXT, home TEXT NOT NULL, away TEXT NOT NULL,
+    home_logo TEXT, away_logo TEXT, home_id INTEGER, away_id INTEGER,
+    kickoff INTEGER NOT NULL, state TEXT, hg INTEGER, ag INTEGER,
+    lineups_at INTEGER, ratings_at INTEGER, updated_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS z_challenges (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     match_id INTEGER NOT NULL,
@@ -125,6 +132,18 @@ async function lineupsPosted(env, matchId) {
   return Object.values(byTeam).filter((n) => n >= 11).length >= 2;
 }
 
+// A challenge can point at an admin round match or at a real provider match.
+async function matchOf(env, ch) {
+  if (ch.src === "cmatch") {
+    const m = await providerMatch(env, ch.match_id);
+    if (!m) return null;
+    return { home: m.home, away: m.away, kickoff: Number(m.kickoff), hg: m.hg, ag: m.ag, home_logo: m.home_logo || null, away_logo: m.away_logo || null, league: m.league || "", src: "cmatch" };
+  }
+  const m = await env.DB.prepare("SELECT m.*, r.title AS round_title FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(ch.match_id).first();
+  if (!m) return null;
+  return { home: m.home, away: m.away, kickoff: Number(m.kickoff), hg: m.hg, ag: m.ag, home_logo: null, away_logo: null, league: m.round_title || "", src: "match" };
+}
+
 async function insertPick(env, ch, tg, pickNo, p, isAuto) {
   await env.DB.prepare(
     "INSERT INTO z_challenge_picks (challenge_id,tg,pick_no,player_id,position,picked_at,auto) VALUES (?,?,?,?,?,?,?)"
@@ -172,7 +191,7 @@ function rateOf(rows, row) {
 async function settleIfReady(env, ch) {
   const rows = await lineupRows(env, ch.match_id);
   if (!rows.length) return ch;
-  const m = await env.DB.prepare("SELECT hg,ag FROM z_matches WHERE id=?").bind(ch.match_id).first();
+  const m = await matchOf(env, ch);
   if (!m || m.hg == null || m.ag == null) return ch;
   const rowFor = (playerId) => rows.find((r) => String(r.player_id) === String(playerId));
   const picks = await picksOf(env, ch.id);
@@ -217,9 +236,7 @@ async function advance(env, ch) {
 }
 
 async function view(env, user, ch) {
-  const match = await env.DB.prepare(
-    "SELECT m.*, r.title AS round_title, r.tier AS round_tier FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?"
-  ).bind(ch.match_id).first();
+  const match = await matchOf(env, ch);
   const rows = await lineupRows(env, ch.match_id);
   const picks = await picksOf(env, ch.id);
   const caps = await captainsOf(env, ch);
@@ -246,6 +263,7 @@ async function view(env, user, ch) {
         return {
           player_id: p.player_id, position: normPos(p.position), pick_no: p.pick_no, auto: !!p.auto,
           name: row ? row.name : p.player_id, team: row ? row.team : null, shirt: row ? row.shirt : null,
+          photo: row ? row.photo || null : null, predicted: row ? !!Number(row.predicted) : false,
           rating: rating == null ? null : Math.round(rating * 10) / 10,
         };
       }),
@@ -255,7 +273,7 @@ async function view(env, user, ch) {
   const taken = picks.map((p) => ({ player_id: p.player_id, tg: p.tg }));
   const byTeam = (team) => rows.filter((r) => r.team === team).map((r) => ({
     player_id: r.player_id, name: r.name, position: normPos(r.position), shirt: r.shirt,
-    starter: !!Number(r.starter), sub_for: r.sub_for || null,
+    starter: !!Number(r.starter), sub_for: r.sub_for || null, photo: r.photo || null, predicted: !!Number(r.predicted),
     rating: settled ? (r.rating == null ? null : Math.round(Number(r.rating) * 10) / 10) : null,
   }));
   const nextNeed = (() => {
@@ -270,8 +288,10 @@ async function view(env, user, ch) {
     challenge: {
       id: ch.id, code: ch.code, status: ch.status, cancel_reason: ch.cancel_reason || null,
       match: {
-        id: ch.match_id, home: match ? match.home : "", away: match ? match.away : "",
-        kickoff: Number(ch.kickoff), lineup_deadline: Number(ch.lineup_deadline), round: match ? match.round_title : "",
+        id: ch.match_id, src: ch.src || "match", home: match ? match.home : "", away: match ? match.away : "",
+        home_logo: match ? match.home_logo : null, away_logo: match ? match.away_logo : null,
+        kickoff: Number(ch.kickoff), lineup_deadline: Number(ch.lineup_deadline), round: match ? match.league : "",
+        predicted: rows.some((r) => Number(r.predicted)),
       },
       side, turn: ch.status === "drafting" ? turnSide(picks) : null, next_position: nextNeed,
       seconds_left: ch.status === "drafting" ? Math.max(0, PICK_SECONDS - (now() - Number(ch.turn_started_at || now()))) : null,
@@ -294,33 +314,61 @@ async function view(env, user, ch) {
 
 // ---------- handlers ----------
 async function options(env) {
+  const out = [];
+  let providerError = null;
+  if (hasProvider(env)) {
+    const sync = await syncFixtures(env, 2);
+    if (sync.error) providerError = sync.error;
+    for (const m of await providerUpcoming(env, 20)) {
+      const cnt = (await env.DB.prepare(
+        "SELECT team, SUM(starter) AS n FROM z_match_lineups WHERE match_id=? GROUP BY team"
+      ).bind(m.id).all()).results || [];
+      const ready = cnt.filter((x) => Number(x.n) >= 11).length >= 2;
+      out.push({
+        id: m.id, src: "cmatch", home: m.home, away: m.away, kickoff: Number(m.kickoff), round: m.league,
+        home_logo: m.home_logo, away_logo: m.away_logo, lineups_ready: ready,
+      });
+    }
+  }
   const rows = (await env.DB.prepare(
     `SELECT m.id, m.home, m.away, m.kickoff, r.title AS round_title, r.tier
        FROM z_matches m JOIN z_rounds r ON r.id=m.round_id
       WHERE r.status='open' AND m.kickoff > ?
       ORDER BY m.kickoff LIMIT 30`
   ).bind(now() + MIN_CREATE_BEFORE).all()).results || [];
-  const out = [];
   for (const m of rows) {
     const ready = await lineupsPosted(env, m.id);
-    out.push({ id: m.id, home: m.home, away: m.away, kickoff: m.kickoff, round: m.round_title, lineups_ready: ready });
+    out.push({ id: m.id, src: "match", home: m.home, away: m.away, kickoff: m.kickoff, round: m.round_title, home_logo: null, away_logo: null, lineups_ready: ready });
   }
-  return json({ ok: true, matches: out, deadline_minutes: LINEUP_DEADLINE / 60 });
+  out.sort((a, b) => a.kickoff - b.kickoff);
+  return json({ ok: true, provider: hasProvider(env), provider_error: providerError, matches: out, deadline_minutes: LINEUP_DEADLINE / 60 });
 }
 
 async function create(env, user, b) {
   if (!(await env.DB.prepare("SELECT 1 x FROM z_players WHERE tg=?").bind(user.id).first())) return fail("profile_required", 403);
-  const m = await env.DB.prepare(
-    "SELECT m.*, r.status AS round_status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?"
-  ).bind(Number(b.match_id)).first();
-  if (!m) return fail("match_not_found", 404);
-  if (m.round_status !== "open" || Number(m.kickoff) < now() + MIN_CREATE_BEFORE) return fail("match_closed", 409);
+  const wanted = Number(b.match_id);
+  const cm = b.src === "cmatch" ? await providerMatch(env, wanted) : null;
+  let src = "match", kickoff, id = wanted;
+  if (cm) {
+    src = "cmatch";
+    kickoff = Number(cm.kickoff);
+    if (kickoff < now() + MIN_CREATE_BEFORE) return fail("match_closed", 409);
+  } else {
+    const m = await env.DB.prepare(
+      "SELECT m.*, r.status AS round_status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?"
+    ).bind(wanted).first();
+    if (!m) return fail("match_not_found", 404);
+    if (m.round_status !== "open" || Number(m.kickoff) < now() + MIN_CREATE_BEFORE) return fail("match_closed", 409);
+    id = m.id;
+    kickoff = Number(m.kickoff);
+  }
   const cod = code6();
-  const lineupDeadline = Number(m.kickoff) - LINEUP_DEADLINE;
+  const lineupDeadline = kickoff - LINEUP_DEADLINE;
   try {
     const r = await env.DB.prepare(
-      "INSERT INTO z_challenges (match_id,code,a_tg,status,created_at,kickoff,lineup_deadline) VALUES (?,?,?,'waiting',?,?,?)"
-    ).bind(m.id, cod, user.id, now(), Number(m.kickoff), lineupDeadline).run();
+      "INSERT INTO z_challenges (match_id,src,code,a_tg,status,created_at,kickoff,lineup_deadline) VALUES (?,?,?,?,'waiting',?,?,?)"
+    ).bind(id, src, cod, user.id, now(), kickoff, lineupDeadline).run();
+    if (cm) await prepareLineups(env, cm).catch(() => {});
     return json({ ok: true, id: r.meta.last_row_id, code: cod });
   } catch (e) {
     if (String(e).includes("UNIQUE")) return fail("try_again", 409);
@@ -349,6 +397,13 @@ async function state(env, user, id) {
   let ch = await load(env, Number(id));
   if (!ch) return fail("challenge_not_found", 404);
   if (!sideOf(ch, user.id)) return fail("forbidden", 403);
+  if (ch.src === "cmatch" && hasProvider(env)) {
+    const cm = await providerMatch(env, ch.match_id);
+    if (cm) {
+      await prepareLineups(env, cm).catch(() => {});
+      if (now() >= Number(cm.kickoff) - 5 * 60) await syncRatings(env, cm).catch(() => {});
+    }
+  }
   ch = await advance(env, ch);
   return view(env, user, ch);
 }
@@ -455,6 +510,23 @@ async function list(env, user) {
   return json({ ok: true, challenges: out });
 }
 
+// Admin: pull real fixtures, lineups and ratings from the provider now.
+async function adminSync(env) {
+  if (!hasProvider(env)) return fail("no_highlightly_key", 409);
+  const fx = await syncFixtures(env, 3);
+  if (fx.error) return fail(fx.error, 502);
+  let prepared = 0, rated = 0;
+  for (const m of await providerUpcoming(env, 12)) {
+    const r = await prepareLineups(env, m);
+    if (r && r.ok) prepared++;
+  }
+  for (const m of await dueForRatings(env)) {
+    const r = await syncRatings(env, m);
+    if (r && r.ok) rated++;
+  }
+  return json({ ok: true, imported: fx.imported || 0, prepared, rated });
+}
+
 // Admin: publish or update a team's lineup and the match ratings.
 async function adminLineup(env, b) {
   const matchId = Number(b.match_id);
@@ -496,6 +568,7 @@ export async function handleChallenge(request, env, user, path, q, body) {
     case "/api/challenge/lock": return post ? lock(env, user, body) : fail("method", 405);
     case "/api/challenge/abandon": return post ? abandon(env, user, body) : fail("method", 405);
     case "/api/admin/lineup": return post ? adminLineup(env, body) : fail("method", 405);
+    case "/api/admin/sync": return post ? adminSync(env) : fail("method", 405);
   }
   return fail("not_found", 404);
 }

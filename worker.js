@@ -82,6 +82,13 @@ async function ensureSchema(env) {
   if (schemaReady) return;
   await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN ext_id INTEGER").run(); } catch (e) { /* column already exists */ }
+  // friend challenge: real provider matches, photos and predicted lineups
+  for (const sql of [
+    "ALTER TABLE z_challenges ADD COLUMN src TEXT NOT NULL DEFAULT 'match'",
+    "ALTER TABLE z_match_lineups ADD COLUMN team_id INTEGER",
+    "ALTER TABLE z_match_lineups ADD COLUMN photo TEXT",
+    "ALTER TABLE z_match_lineups ADD COLUMN predicted INTEGER NOT NULL DEFAULT 0",
+  ]) { try { await env.DB.prepare(sql).run(); } catch (e) { /* column already exists */ } }
   schemaReady = true;
 }
 
@@ -712,7 +719,10 @@ export default {
     if (url.pathname === "/api/health") {
       // bot ids (digits before ":") are public; they let you compare with the bot you open the app from
       const ids = botTokens(env).map((t) => t.split(":")[0]);
-      return json({ ok: true, auth: ids.length > 0, football: Boolean(env.FOOTBALL_DATA_ORG_TOKEN), bot_ids: ids });
+      return json({
+        ok: true, auth: ids.length > 0, football: Boolean(env.FOOTBALL_DATA_ORG_TOKEN),
+        highlightly: Boolean(env.HIGHLIGHTLY_KEY), bot_ids: ids,
+      });
     }
     try {
       await ensureSchema(env);
@@ -739,6 +749,7 @@ export default {
         if (url.pathname === "/api/admin/results") return adminFetchResults(env, q);
         if (url.pathname === "/api/admin/players") return adminPlayers(env, q.get("q"));
         if (url.pathname === "/api/admin/lineup") return handleChallenge(request, env, user, url.pathname, q, body);
+        if (url.pathname === "/api/admin/sync") return handleChallenge(request, env, user, url.pathname, q, body);
         if (!post) return fail("method", 405);
         if (url.pathname === "/api/admin/round/delete") return adminDeleteRound(env, body);
         if (url.pathname === "/api/admin/round") return adminRound(env, body);

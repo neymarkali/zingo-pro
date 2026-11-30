@@ -46,6 +46,11 @@
   .ch-pt{font-weight:900;color:var(--accent2)}
   .ch-badge{font-size:10px;padding:1px 6px;border-radius:8px;background:rgba(255,216,107,.16);color:#ffd86b;font-weight:800}
   .ch-auto{font-size:10px;color:var(--mute)}
+  .tlogo{width:22px;height:22px;object-fit:contain}
+  .plimg{width:24px;height:24px;border-radius:50%;overflow:hidden;background:#0b1626;display:grid;place-items:center;margin-bottom:1px}
+  .plimg img{width:100%;height:100%;object-fit:cover}
+  .plimg b{font:800 10px/1 'Barlow Condensed',sans-serif;color:var(--mute)}
+  .ch-note{font-size:11px;color:var(--mute)}
   .ch-cancel{color:var(--bad);font-size:12.5px}
   @media (max-width:360px){.pl{width:66px}.pl .nm{max-width:60px;font-size:10px}}
   `;
@@ -53,7 +58,7 @@
 
   const fn = (window.CHAL = {
     view: 'list', s: null, list: [], opts: null, err: '', busy: false, code: '',
-    show: 'me', left: null, leftAt: 0, pending: '', demo: null,
+    show: 'me', left: null, leftAt: 0, pending: '', demo: null, provider: false, provErr: null,
   });
 
   const isDemo = () => !window.API || !API.on;
@@ -211,8 +216,11 @@
       return;
     }
     const r = await api('/api/challenge/options');
-    if (r && r.ok) fn.opts = r.matches || [];
-    else { fn.opts = []; fn.err = errMsg(r && r.error); }
+    if (r && r.ok) {
+      fn.opts = r.matches || [];
+      fn.provider = !!r.provider;
+      fn.provErr = r.provider_error || null;
+    } else { fn.opts = []; fn.err = errMsg(r && r.error); }
   }
 
   /* ---------------- views ---------------- */
@@ -252,6 +260,7 @@
       </div>
       ${fn.list.length ? `<div class="card"><div class="h2" style="font-size:16px;margin-bottom:6px">تحدياتي</div>${rows}</div>` : ''}
       <div class="card sm mute">التحدي مجاني، وما بينحسب بالترتيب الأسبوعي ولا بيعطي XP.</div>
+      ${fn.provErr ? `<div class="card sm" style="color:var(--bad)">${esc(errMsg(fn.provErr))}</div>` : ''}
     </div>`;
   }
 
@@ -260,11 +269,16 @@
     return `<div class="stack">
       <div class="row"><button class="ibtn" data-a="chback">‹</button><div class="h2 grow">اختر المباراة</div></div>
       <div class="card stack"><div class="sm mute" style="margin:0">التشكيلة لازم تكون نازلة قبل بداية المباراة بساعة، وإذا ما نزلت ينلغى التحدي.</div></div>
-      ${ms.length ? ms.map((m) => `<button class="card" style="text-align:start" data-a="chmatch" data-v="${m.id}">
-          <div class="ch-match"><span>${esc(m.home)}</span><span class="mute sm">×</span><span>${esc(m.away)}</span></div>
+      ${ms.length ? ms.map((m) => `<button class="card" style="text-align:start" data-a="chmatch" data-v="${m.id}" data-src="${esc(m.src || 'match')}">
+          <div class="ch-match">
+            <span class="row" style="gap:6px">${m.home_logo ? `<img class="tlogo" src="${esc(m.home_logo)}" alt="" loading="lazy">` : ''}${esc(m.home)}</span>
+            <span class="mute sm">×</span>
+            <span class="row" style="gap:6px">${esc(m.away)}${m.away_logo ? `<img class="tlogo" src="${esc(m.away_logo)}" alt="" loading="lazy">` : ''}</span>
+          </div>
           <div class="row" style="justify-content:center;margin-top:6px"><span class="pill">${new Date(m.kickoff * 1000).toLocaleString('ar', { dateStyle: 'short', timeStyle: 'short' })}</span>
-          ${m.lineups_ready ? '<span class="pill">التشكيلة نازلة</span>' : '<span class="sm mute">التشكيلة لسا ما نزلت</span>'}</div>
-        </button>`).join('') : `<div class="card" style="text-align:center"><div class="h2" style="font-size:16px">ما في مباريات مفتوحة</div><div class="sm mute">لما تنزل جولة جديدة بتقدر تفتح تحدي.</div></div>`}
+          ${m.round ? `<span class="ch-note">${esc(m.round)}</span>` : ''}
+          ${m.lineups_ready ? '<span class="pill">التشكيلة جاهزة</span>' : '<span class="sm mute">التشكيلة متوقعة</span>'}</div>
+        </button>`).join('') : `<div class="card" style="text-align:center"><div class="h2" style="font-size:16px">ما في مباريات مفتوحة</div><div class="sm mute">${fn.provider ? 'ما وصلت مباريات جديدة من المزوّد. جرّب بعد شوي.' : 'لما تنزل جولة جديدة بتقدر تفتح تحدي.'}</div></div>`}
     </div>`;
   }
 
@@ -287,10 +301,12 @@
         const cls = isMine ? 'mine' : isTheirs ? 'theirs' : pickable ? 'pick' : '';
         return `<button class="pl ${cls} ${cap === p.player_id ? 'cap' : ''}" ${pickable ? `data-a="chpick" data-v="${p.player_id}"` : 'disabled'}>
           ${cap === p.player_id ? '<span class="ch-cap">C</span>' : ''}
-          <span class="num">${p.shirt || ''}</span><span class="nm">${esc(short(p.name))}</span><span class="ps">${POS_AR[p.position]}</span></button>`;
+          ${p.photo ? `<span class="plimg"><img src="${esc(p.photo)}" alt="" loading="lazy" onerror="this.style.display='none'"></span>` : `<span class="num">${p.shirt || ''}</span>`}
+          <span class="nm">${esc(short(p.name))}</span><span class="ps">${POS_AR[p.position]}</span></button>`;
       }).join('')}</div>`;
     }).join('');
-    return `<div class="pt"><div class="pt-t"><span style="width:22px;height:22px;display:block">${crest(teamName)}</span><b>${esc(teamName)}</b><span class="grow"></span><span class="pill">٤-٣-٣</span></div><div class="pt-f">${rows || '<div class="sm mute" style="text-align:center;padding:18px 0">التشكيلة لسا ما نزلت</div>'}</div></div>`;
+    const logo = side === 'home' ? m.home_logo : m.away_logo;
+    return `<div class="pt"><div class="pt-t"><span style="width:22px;height:22px;display:block">${logo ? `<img class="tlogo" src="${esc(logo)}" alt="">` : crest(teamName)}</span><b>${esc(teamName)}</b><span class="grow"></span><span class="pill">٤-٣-٣</span></div><div class="pt-f">${rows || '<div class="sm mute" style="text-align:center;padding:18px 0">التشكيلة لسا ما نزلت</div>'}</div></div>`;
   }
 
   function squadSection(c, st) {
@@ -349,6 +365,7 @@
         <div class="ch-match"><span>${esc(c.match.home)}</span><span class="mute sm">×</span><span>${esc(c.match.away)}</span></div>
         <div class="ch-bar"><i style="width:${prog}%"></i></div>
         <div class="row"><span class="sm mute grow">اختياراتك ${c.me.count}/11 · الخصم ${c.opp.count}/11</span><span class="sm" style="color:var(--accent2)">${esc(hint)}</span></div>
+        ${c.match.predicted ? '<div class="ch-note" style="margin-top:6px">التشكيلات متوقعة — إذا نزلت الرسمية بتتحدّث لحالها.</div>' : ''}
       </div>
       ${pitch('home', c, st)}
       ${pitch('away', c, st)}
@@ -454,10 +471,10 @@
     else if (r) toast(errMsg(r.error));
     render();
   }
-  async function createOn(matchId) {
+  async function createOn(matchId, src) {
     fn.err = '';
     if (isDemo()) { demoStart(); render(); return; }
-    const r = await api('/api/challenge/create', { match_id: Number(matchId) });
+    const r = await api('/api/challenge/create', { match_id: Number(matchId), src: src || 'match' });
     if (!r.ok) { fn.err = errMsg(r.error); toast(errMsg(r.error)); render(); return; }
     fn.code = r.code;
     fn.view = 'room';
@@ -486,7 +503,7 @@
     if (a === 'chnew') { fn.view = 'match'; fn.opts = null; render(); await loadOptions(); render(); return; }
     if (a === 'chback') { fn.view = 'list'; fn.s = null; fn.show = 'me'; await loadList(); render(); return; }
     if (a === 'chopen') { await open(Number(v)); return; }
-    if (a === 'chmatch') { await createOn(v); return; }
+    if (a === 'chmatch') { await createOn(v, b.dataset.src); return; }
     if (a === 'chjoin') {
       const el = document.getElementById('chcode');
       const code = (el ? el.value : fn.code || '').trim().toUpperCase();

@@ -1,0 +1,243 @@
+// Highlightly football data (https://highlightly.net) — real fixtures, lineups, ratings and player photos.
+// Key: HIGHLIGHTLY_KEY (Cloudflare secret, never in the repo).
+// Free plan: 100 requests/day, so everything is cached in Workers cache + D1.
+
+const BASE = "https://soccer.highlightly.net";
+export const LEAGUES = [
+  "Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1",
+  "UEFA Champions League", "UEFA Europa League", "Saudi Pro League",
+  "Eredivisie", "Primeira Liga",
+];
+
+const now = () => Math.floor(Date.now() / 1000);
+const ymd = (offsetDays = 0) => new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
+
+export const hasProvider = (env) => Boolean(env.HIGHLIGHTLY_KEY);
+
+// ---------- transport ----------
+export async function hl(env, path, { params, cacheMin = 5 } = {}) {
+  const key = env.HIGHLIGHTLY_KEY;
+  if (!key) return { error: "no_highlightly_key" };
+  const qs = params ? "?" + new URLSearchParams(params).toString() : "";
+  const url = BASE + path + qs;
+  let cache = null;
+  try { cache = caches.default; } catch (e) { /* no cache outside Workers */ }
+  const cacheKey = new Request("https://zingo-cache.internal/hl/" + encodeURIComponent(url));
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) return { data: await hit.json() };
+  }
+  let r;
+  try {
+    r = await fetch(url, { headers: { "x-rapidapi-key": key, Accept: "application/json" } });
+  } catch (e) {
+    return { error: "hl_network" };
+  }
+  if (r.status === 401 || r.status === 403) return { error: "hl_auth" };
+  if (r.status === 429) return { error: "hl_rate_limited" };
+  if (!r.ok) return { error: "hl_" + r.status };
+  const j = await r.json().catch(() => null);
+  if (!j) return { error: "hl_bad_json" };
+  if (cache) {
+    await cache.put(cacheKey, new Response(JSON.stringify(j), { headers: { "Cache-Control": "max-age=" + cacheMin * 60 } }));
+  }
+  return { data: j };
+}
+
+const normPos = (p) => {
+  const s = String(p || "").toLowerCase();
+  if (s === "gk" || s.startsWith("goal")) return "GK";
+  if (s === "def" || s === "df" || s.startsWith("def")) return "DEF";
+  if (s === "mid" || s === "mf" || s.startsWith("mid")) return "MID";
+  if (s === "fwd" || s === "fw" || s.startsWith("for") || s.startsWith("att")) return "FWD";
+  return "MID";
+};
+const scoreOf = (state) => {
+  const raw = state && state.score && state.score.current;
+  if (!raw || typeof raw !== "string") return { hg: null, ag: null };
+  const m = raw.match(/(\d+)\s*-\s*(\d+)/);
+  return m ? { hg: Number(m[1]), ag: Number(m[2]) } : { hg: null, ag: null };
+};
+
+// ---------- fixtures ----------
+async function upsertMatch(env, m) {
+  const { hg, ag } = scoreOf(m.state);
+  await env.DB.prepare(
+    `INSERT INTO z_cmatches (id,league,home,away,home_logo,away_logo,home_id,away_id,kickoff,state,hg,ag,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET league=excluded.league, home=excluded.home, away=excluded.away,
+       home_logo=excluded.home_logo, away_logo=excluded.away_logo, home_id=excluded.home_id, away_id=excluded.away_id,
+       kickoff=excluded.kickoff, state=excluded.state, hg=excluded.hg, ag=excluded.ag, updated_at=excluded.updated_at`
+  ).bind(
+    Number(m.id), m.league ? m.league.name : "", m.homeTeam ? m.homeTeam.name : "", m.awayTeam ? m.awayTeam.name : "",
+    m.homeTeam ? m.homeTeam.logo || null : null, m.awayTeam ? m.awayTeam.logo || null : null,
+    m.homeTeam ? Number(m.homeTeam.id) || null : null, m.awayTeam ? Number(m.awayTeam.id) || null : null,
+    Math.floor(Date.parse(m.date) / 1000) || 0, (m.state && m.state.description) || "", hg, ag, now()
+  ).run();
+}
+
+// Import the next days of real fixtures (cached: at most one import per 20 minutes).
+export async function syncFixtures(env, days = 2) {
+  if (!hasProvider(env)) return { error: "no_highlightly_key" };
+  const fresh = await env.DB.prepare("SELECT MAX(updated_at) AS t FROM z_cmatches").first();
+  if (fresh && fresh.t && now() - fresh.t < 1200) return { ok: true, cached: true };
+  let imported = 0;
+  for (let d = 0; d < days; d++) {
+    const r = await hl(env, "/matches", { params: { date: ymd(d), timezone: "UTC", limit: 100 }, cacheMin: 10 });
+    if (r.error) return { error: r.error, imported };
+    for (const m of r.data.data || []) {
+      if (!m.league || !LEAGUES.includes(m.league.name)) continue;
+      if (!m.homeTeam || !m.awayTeam) continue;
+      await upsertMatch(env, m);
+      imported++;
+    }
+  }
+  return { ok: true, imported };
+}
+
+// ---------- lineups ----------
+const flatten = (team) => {
+  const starters = [];
+  for (const row of (team && team.initialLineup) || []) for (const p of row || []) starters.push(p);
+  const subs = (team && team.substitutes) || [];
+  return { starters, subs, formation: (team && team.formation) || null };
+};
+
+async function storeTeam(env, matchId, side, teamId, players, { predicted, logo } = {}) {
+  await env.DB.prepare("DELETE FROM z_match_lineups WHERE match_id=? AND team=?").bind(matchId, side).run();
+  const stmts = players.map((p) => env.DB.prepare(
+    `INSERT INTO z_match_lineups (match_id,team,team_id,player_id,name,position,shirt,starter,sub_for,rating,photo,predicted)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+  ).bind(
+    matchId, side, teamId || null, String(p.id != null ? p.id : p.name), String(p.name || ""), normPos(p.position),
+    p.number != null ? Number(p.number) : null, p.starter ? 1 : 0, p.sub_for || null,
+    p.rating != null ? Number(p.rating) : null, p.photo || logo || null, predicted ? 1 : 0
+  ));
+  if (stmts.length) await env.DB.batch(stmts);
+}
+
+// Build a probable XI from the squad when the official lineup is not out yet.
+async function predictedFromSquad(env, cm, side, teamId, logo) {
+  if (!teamId) return 0;
+  const r = await hl(env, "/players", { params: { teamId, limit: 100 }, cacheMin: 60 * 6 });
+  if (r.error) return 0;
+  const squad = (r.data.data || []).map((p) => ({
+    id: p.id, name: p.name || p.fullName, position: normPos(p.position || p.positions),
+    number: p.shirtNumber != null ? p.shirtNumber : p.number, photo: p.logo || p.image || logo || null,
+  })).filter((p) => p.name);
+  if (!squad.length) return 0;
+  const want = { GK: 1, DEF: 4, MID: 3, FWD: 3 };
+  const used = new Set();
+  const picked = [];
+  for (const pos of ["GK", "DEF", "MID", "FWD"]) {
+    for (const p of squad) {
+      if (picked.length >= 11) break;
+      if (used.has(p.id) || p.position !== pos) continue;
+      if (picked.filter((x) => x.position === pos).length >= want[pos]) break;
+      used.add(p.id);
+      picked.push({ ...p, starter: true });
+    }
+  }
+  for (const p of squad) {
+    if (picked.length >= 11) break;
+    if (used.has(p.id)) continue;
+    used.add(p.id);
+    picked.push({ ...p, starter: true, position: p.position || "MID" });
+  }
+  if (picked.length < 11) return 0;
+  const bench = squad.filter((p) => !used.has(p.id)).slice(0, 7).map((p) => ({ ...p, starter: false }));
+  await storeTeam(env, cm.id, side, teamId, [...picked, ...bench], { predicted: true, logo });
+  return 11;
+}
+
+// Make sure both teams have XI players stored. Official lineup first, squad-based prediction otherwise.
+export async function prepareLineups(env, cm, { force = false } = {}) {
+  if (!cm || !hasProvider(env)) return { error: "no_highlightly_key" };
+  const count = await env.DB.prepare(
+    "SELECT team, SUM(starter) AS n FROM z_match_lineups WHERE match_id=? GROUP BY team"
+  ).bind(cm.id).all();
+  const rows = count.results || [];
+  const got = (side) => (rows.find((x) => x.team === side) || {}).n || 0;
+  if (!force && cm.lineups_at && got("home") >= 11 && got("away") >= 11) return { ok: true, cached: true };
+
+  const r = await hl(env, "/lineups/" + cm.id, { cacheMin: 3 });
+  let predicted = false;
+  let filled = 0;
+  if (!r.error && r.data) {
+    for (const [side, team, id] of [["home", r.data.homeTeam, cm.home_id], ["away", r.data.awayTeam, cm.away_id]]) {
+      const { starters, subs } = flatten(team);
+      if (starters.length >= 11) {
+        const players = [
+          ...starters.map((p) => ({ ...p, starter: true })),
+          ...subs.map((p) => ({ ...p, starter: false })),
+        ];
+        await storeTeam(env, cm.id, side, id, players, { predicted: false, logo: team && team.logo });
+        filled++;
+      }
+    }
+    predicted = filled === 0;
+  }
+  if (filled < 2) {
+    for (const [side, id, logo] of [["home", cm.home_id, cm.home_logo], ["away", cm.away_id, cm.away_logo]]) {
+      if (got(side) >= 11 && !predicted) continue;
+      await predictedFromSquad(env, cm, side, id, logo);
+    }
+    predicted = true;
+  }
+  await env.DB.prepare("UPDATE z_cmatches SET lineups_at=? WHERE id=?").bind(now(), cm.id).run();
+  return { ok: true, predicted };
+}
+
+// ---------- ratings ----------
+export async function syncRatings(env, cm) {
+  if (!cm || !hasProvider(env)) return { error: "no_highlightly_key" };
+  if (cm.ratings_at && now() - cm.ratings_at < 600) return { ok: true, cached: true };
+  const r = await hl(env, "/box-score/" + cm.id, { cacheMin: 5 });
+  if (r.error) return { error: r.error };
+  let rated = 0;
+  for (const group of r.data || []) {
+    const teamSide = Number(group.team && group.team.id) === Number(cm.home_id) ? "home" : "away";
+    for (const p of group.players || []) {
+      const rating = p.matchRating != null ? Number(p.matchRating) : null;
+      const photo = p.logo || null;
+      const upd = await env.DB.prepare(
+        "UPDATE z_match_lineups SET rating=COALESCE(?,rating), photo=COALESCE(?,photo) WHERE match_id=? AND player_id=?"
+      ).bind(Number.isFinite(rating) ? rating : null, photo, cm.id, String(p.id)).run();
+      if (!upd.meta.changes) {
+        // substitutes that were not in the lineup grid still matter for replacing a missing starter
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO z_match_lineups (match_id,team,team_id,player_id,name,position,shirt,starter,sub_for,rating,photo,predicted)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,0)`
+        ).bind(cm.id, teamSide, group.team ? group.team.id : null, String(p.id), String(p.name || ""),
+          normPos(p.position), p.shirtNumber != null ? Number(p.shirtNumber) : null,
+          p.isSubstitute ? 0 : 1, null, Number.isFinite(rating) ? rating : null, photo).run();
+      }
+      if (Number.isFinite(rating)) rated++;
+    }
+  }
+  // final score + state
+  const det = await hl(env, "/matches/" + cm.id, { cacheMin: 2 });
+  if (!det.error && det.data) {
+    const m = det.data.data || det.data;
+    const { hg, ag } = scoreOf(m.state);
+    await env.DB.prepare("UPDATE z_cmatches SET hg=?,ag=?,state=?,updated_at=? WHERE id=?")
+      .bind(hg, ag, (m.state && m.state.description) || cm.state || "", now(), cm.id).run();
+  }
+  await env.DB.prepare("UPDATE z_cmatches SET ratings_at=? WHERE id=?").bind(now(), cm.id).run();
+  return { ok: true, rated };
+}
+
+// ---------- read helpers ----------
+export async function providerMatch(env, id) {
+  return env.DB.prepare("SELECT * FROM z_cmatches WHERE id=?").bind(Number(id)).first();
+}
+export async function upcoming(env, limit = 20) {
+  return (await env.DB.prepare(
+    `SELECT * FROM z_cmatches WHERE kickoff > ? ORDER BY kickoff LIMIT ?`
+  ).bind(now() + 20 * 60, limit).all()).results || [];
+}
+export async function dueForRatings(env) {
+  return (await env.DB.prepare(
+    `SELECT * FROM z_cmatches WHERE hg IS NULL AND kickoff < ? AND kickoff > ? ORDER BY kickoff DESC LIMIT 5`
+  ).bind(now(), now() - 6 * 3600).all()).results || [];
+}
