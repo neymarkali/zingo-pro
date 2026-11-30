@@ -3,11 +3,19 @@
 // Free plan: 100 requests/day, so everything is cached in Workers cache + D1.
 
 const BASE = "https://soccer.highlightly.net";
+// Names as the provider writes them, matched loosely (lowercase substring) so
+// "English Premier League", "LaLiga" or "UEFA Champions League" all pass.
 export const LEAGUES = [
-  "Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1",
-  "UEFA Champions League", "UEFA Europa League", "Saudi Pro League",
-  "Eredivisie", "Primeira Liga",
+  "premier league", "la liga", "laliga", "serie a", "bundesliga", "ligue 1",
+  "champions league", "europa league", "saudi pro league", "eredivisie",
+  "primeira liga", "liga portugal", "pro league",
 ];
+const BLOCKED = /(women|feminine|u1[5-9]|u2[0-3]|reserve|youth|friendly|cup qualification)/i;
+const leagueOk = (name) => {
+  const n = String(name || "").toLowerCase();
+  if (!n || BLOCKED.test(n)) return false;
+  return LEAGUES.some((l) => n.includes(l));
+};
 
 const now = () => Math.floor(Date.now() / 1000);
 const ymd = (offsetDays = 0) => new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
@@ -81,18 +89,22 @@ export async function syncFixtures(env, days = 2) {
   if (!hasProvider(env)) return { error: "no_highlightly_key" };
   const fresh = await env.DB.prepare("SELECT MAX(updated_at) AS t FROM z_cmatches").first();
   if (fresh && fresh.t && now() - fresh.t < 1200) return { ok: true, cached: true };
-  let imported = 0;
+  const all = [];
   for (let d = 0; d < days; d++) {
     const r = await hl(env, "/matches", { params: { date: ymd(d), timezone: "UTC", limit: 100 }, cacheMin: 10 });
-    if (r.error) return { error: r.error, imported };
+    if (r.error) return { error: r.error, imported: 0 };
     for (const m of r.data.data || []) {
-      if (!m.league || !LEAGUES.includes(m.league.name)) continue;
-      if (!m.homeTeam || !m.awayTeam) continue;
-      await upsertMatch(env, m);
-      imported++;
+      if (!m.league || !m.homeTeam || !m.awayTeam) continue;
+      if (BLOCKED.test(String(m.league.name || ""))) continue;
+      all.push(m);
     }
   }
-  return { ok: true, imported };
+  // Prefer the big leagues; if the provider names them differently, keep everything real.
+  let chosen = all.filter((m) => leagueOk(m.league.name));
+  if (!chosen.length) chosen = all;
+  let imported = 0;
+  for (const m of chosen) { await upsertMatch(env, m); imported++; }
+  return { ok: true, imported, seen: all.length };
 }
 
 // ---------- lineups ----------

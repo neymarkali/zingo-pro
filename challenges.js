@@ -319,6 +319,7 @@ async function options(env) {
   if (hasProvider(env)) {
     const sync = await syncFixtures(env, 2);
     if (sync.error) providerError = sync.error;
+    else if (!sync.imported && !sync.cached) providerError = "no_fixtures";
     for (const m of await providerUpcoming(env, 20)) {
       const cnt = (await env.DB.prepare(
         "SELECT team, SUM(starter) AS n FROM z_match_lineups WHERE match_id=? GROUP BY team"
@@ -341,6 +342,7 @@ async function options(env) {
     out.push({ id: m.id, src: "match", home: m.home, away: m.away, kickoff: m.kickoff, round: m.round_title, home_logo: null, away_logo: null, lineups_ready: ready });
   }
   out.sort((a, b) => a.kickoff - b.kickoff);
+  if (hasProvider(env) && !providerError && !out.length) providerError = "no_fixtures";
   return json({ ok: true, provider: hasProvider(env), provider_error: providerError, matches: out, deadline_minutes: LINEUP_DEADLINE / 60 });
 }
 

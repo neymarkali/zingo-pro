@@ -719,9 +719,14 @@ export default {
     if (url.pathname === "/api/health") {
       // bot ids (digits before ":") are public; they let you compare with the bot you open the app from
       const ids = botTokens(env).map((t) => t.split(":")[0]);
+      let fixtures = null;
+      try {
+        const f = await env.DB.prepare("SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM z_cmatches").first();
+        fixtures = { count: Number(f.n) || 0, synced_at: Number(f.t) || null };
+      } catch (e) { /* tables not created yet */ }
       return json({
         ok: true, auth: ids.length > 0, football: Boolean(env.FOOTBALL_DATA_ORG_TOKEN),
-        highlightly: Boolean(env.HIGHLIGHTLY_KEY), bot_ids: ids,
+        highlightly: Boolean(env.HIGHLIGHTLY_KEY), fixtures, bot_ids: ids,
       });
     }
     try {
