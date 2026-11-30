@@ -1,5 +1,6 @@
 // ZINGO API (rebuild). Cloudflare Worker + D1. Static design is served from ./public.
 // Tiers: free | pro | vip. Points follow the agreed rules (see POINTS / settle()).
+import { CHALLENGE_SCHEMA, handleChallenge } from "./challenges.js";
 
 const POINTS = { wdl: 2, btts: 1, cor: 1, car: 1, ex: 5 };
 const TOTAL_POINTS = [3, 2, 1]; // exact, off by 1, off by 2
@@ -73,6 +74,7 @@ const SCHEMA = [
     tg TEXT NOT NULL, round_id INTEGER NOT NULL, guess INTEGER NOT NULL,
     saved_at INTEGER NOT NULL, points INTEGER, PRIMARY KEY (tg, round_id))`,
   `CREATE INDEX IF NOT EXISTS z_picks_round ON z_picks(round_id, tg)`,
+  ...CHALLENGE_SCHEMA,
 ];
 
 let schemaReady = false;
@@ -719,6 +721,7 @@ export default {
       const post = request.method === "POST";
       const body = post ? await request.json().catch(() => ({})) : {};
       const q = url.searchParams;
+      if (url.pathname.startsWith("/api/challenge")) return handleChallenge(request, env, user, url.pathname, q, body);
       switch (url.pathname) {
         case "/api/me": return me(env, user);
         case "/api/profile": return post ? saveProfile(env, user, body) : fail("method", 405);
@@ -735,6 +738,7 @@ export default {
         if (url.pathname === "/api/admin/fixtures") return adminFixtures(env, q);
         if (url.pathname === "/api/admin/results") return adminFetchResults(env, q);
         if (url.pathname === "/api/admin/players") return adminPlayers(env, q.get("q"));
+        if (url.pathname === "/api/admin/lineup") return handleChallenge(request, env, user, url.pathname, q, body);
         if (!post) return fail("method", 405);
         if (url.pathname === "/api/admin/round/delete") return adminDeleteRound(env, body);
         if (url.pathname === "/api/admin/round") return adminRound(env, body);

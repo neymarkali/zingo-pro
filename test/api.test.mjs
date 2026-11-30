@@ -156,6 +156,121 @@ const fr = await call("/api/admin/results?round_id=" + er.round_id);
 assert.deepEqual(fr.results.map((x) => `${x.hg},${x.ag}`).sort(), ["3,1", "null,null"], "finished match gets score, pending stays empty");
 assert.equal((await call("/api/admin/fixtures?from=2026-11-29&to=2026-12-03", { user: "2" })).s, 403);
 
+// ---------- friend challenge ----------
+const ck = Math.floor(Date.now() / 1000) + 6 * 3600;
+const crd = await call("/api/admin/round", { body: { tier: "free", title: "تحدي", lock_at: ck, matches: [{ home: "HOM", away: "AWY", kickoff: ck }] } });
+const cr = await call("/api/round?tier=free", { user: "2" });
+assert.equal(cr.round.id, crd.round_id);
+const CM = cr.matches[0].id;
+const POS = ["GK", "DEF", "DEF", "DEF", "DEF", "MID", "MID", "MID", "FWD", "FWD", "FWD"];
+const mkLine = (team, rating) => POS.map((p, i) => ({ id: `${team}_${i}`, name: `${team} ${i + 1}`, position: p, shirt: i + 1, starter: 1, rating }));
+const mkBench = (team, rating) => [
+  { id: `${team}_b1`, name: `${team} b1`, position: "DEF", shirt: 12, starter: 0, rating },
+  { id: `${team}_b2`, name: `${team} b2`, position: "GK", shirt: 13, starter: 0, rating },
+];
+for (const team of ["home", "away"]) assert.equal((await call("/api/admin/lineup", { body: { match_id: CM, team, players: [...mkLine(team), ...mkBench(team)] } })).ok, true, "lineup " + team);
+assert.equal((await call("/api/admin/lineup", { body: { match_id: CM, team: "home", players: [{ id: "x1", name: "x", position: "GK" }] } })).error, "need_eleven_starters");
+assert.equal((await call("/api/admin/lineup", { user: "2", body: { match_id: CM, team: "home", players: mkLine("home") } })).s, 403);
+const opt = await call("/api/challenge/options", { user: "2" });
+assert.ok(opt.matches.some((m) => m.id === CM && m.lineups_ready), "lineups ready in options");
+
+const c1 = await call("/api/challenge/create", { user: "2", body: { match_id: CM } });
+assert.equal(c1.ok, true);
+assert.match(c1.code, /^[A-Z2-9]{6}$/);
+assert.equal((await call("/api/challenge/create", { user: "9", body: { match_id: CM } })).error, "profile_required");
+assert.equal((await call("/api/challenge/join", { user: "2", body: { code: c1.code } })).error, "own_challenge");
+const j1 = await call("/api/challenge/join", { user: "4", body: { code: c1.code } });
+assert.equal(j1.challenge.status, "drafting");
+assert.equal(j1.challenge.turn, "a", "creator picks first");
+assert.equal(j1.challenge.next_position, "GK", "goalkeeper first");
+assert.equal((await call("/api/challenge/join", { user: "3", body: { code: c1.code } })).error, "challenge_full");
+assert.equal((await call("/api/challenge/state?code=" + c1.code, { user: "3" })).s, 403, "outsiders cannot read a challenge");
+
+// turn order, mandatory positions, one player per challenge
+const pk = (u, id) => call("/api/challenge/pick", { user: u, body: { challenge_id: c1.id, player_id: id } });
+assert.equal((await pk("4", "home_0")).error, "not_your_turn");
+assert.equal((await pk("2", "home_2")).error, "wrong_position", "a defender cannot be the first pick");
+assert.equal((await pk("2", "home_0")).ok, true, "A takes the home keeper");
+assert.equal((await pk("4", "home_0")).error, "player_taken");
+assert.equal((await pk("4", "away_0")).ok, true, "B takes the away keeper");
+assert.equal((await pk("2", "home_2")).ok, true);
+assert.equal((await pk("4", "home_2")).error, "player_taken", "a player picked by one side is closed to both");
+assert.equal((await pk("4", "away_3")).ok, true);
+
+// 10 seconds: the server picks at random for whoever is on the clock
+const before = (await call("/api/challenge/state?id=" + c1.id, { user: "2" })).challenge;
+sql.prepare("UPDATE z_challenges SET turn_started_at=? WHERE id=?").run(t0 - 60, c1.id);
+const after = (await call("/api/challenge/state?id=" + c1.id, { user: "2" })).challenge;
+assert.equal(after.me.count + after.opp.count, before.me.count + before.opp.count + 1, "one automatic pick after the deadline");
+const autoPick = [...after.me.picks, ...after.opp.picks].find((p) => p.auto);
+assert.ok(autoPick, "the automatic pick is flagged");
+
+// finish the draft, 11 each
+const pool = [...mkLine("home"), ...mkLine("away")];
+for (let i = 0; i < 30; i++) {
+  const s = (await call("/api/challenge/state?id=" + c1.id, { user: "2" })).challenge;
+  if (s.me.count >= 11 && s.opp.count >= 11) break;
+  const u = s.turn === "a" ? "2" : "4";
+  const need = POS[s.turn === "a" ? s.me.count : s.opp.count];
+  const takenIds = new Set((await call("/api/challenge/state?id=" + c1.id, { user: "2" })).taken.map((x) => x.player_id));
+  const next = pool.find((p) => p.position === need && !takenIds.has(p.id));
+  assert.equal((await pk(u, next.id)).ok, true, "draft pick " + next.id);
+}
+const full = (await call("/api/challenge/state?id=" + c1.id, { user: "2" })).challenge;
+assert.equal(full.me.count, 11);
+assert.equal(full.opp.count, 11);
+assert.equal(full.ready_for_captain, true);
+assert.equal((await pk("2", "home_0")).error, "already_complete");
+
+// captain + lock
+const aPicks = full.me.picks.map((p) => p.player_id);
+const bPicks = full.opp.picks.map((p) => p.player_id);
+const bCap = bPicks[8];
+const nulled = aPicks.find((id) => id !== aPicks[0] && pool.find((p) => p.id === id).position === "DEF");
+const nulledTeam = nulled.split("_")[0];
+assert.equal((await call("/api/challenge/captain", { user: "2", body: { challenge_id: c1.id, player_id: "not_in_squad" } })).error, "not_in_squad");
+assert.equal((await call("/api/challenge/captain", { user: "2", body: { challenge_id: c1.id, player_id: aPicks[0] } })).ok, true);
+assert.equal((await call("/api/challenge/captain", { user: "4", body: { challenge_id: c1.id, player_id: bCap } })).ok, true);
+// ratings: starters 6, B captain 7, A's nulled defender replaced by a rated bench player (6.5)
+for (const team of ["home", "away"]) {
+  const line = mkLine(team, 6).map((p) => (p.id === bCap ? { ...p, rating: 7 } : p.id === nulled ? { ...p, rating: null } : p));
+  const b = mkBench(team, 6.5).map((p) => (team === nulledTeam && p.id === `${team}_b1` ? { ...p, sub_for: nulled, rating: 6.5 } : p));
+  await call("/api/admin/lineup", { body: { match_id: CM, team, players: [...line, ...b] } });
+}
+await call("/api/admin/settle", { body: { round_id: crd.round_id, results: [{ match_id: CM, hg: 2, ag: 1 }] } });
+assert.equal((await call("/api/challenge/lock", { user: "2", body: { challenge_id: c1.id } })).ok, true);
+const lk = await call("/api/challenge/lock", { user: "4", body: { challenge_id: c1.id } });
+assert.equal(lk.challenge.status, "settled");
+const aView = (await call("/api/challenge/state?id=" + c1.id, { user: "2" })).challenge.result;
+assert.equal(lk.challenge.result.mine, 74, "B: ten 6s + a 7 captain counted twice");
+assert.equal(lk.challenge.result.outcome, "win");
+assert.equal(aView.mine, 72.5, "A: ten 6s + a 6.5 substitute + the 6 captain counted twice");
+assert.equal(aView.opp, 74);
+assert.equal(aView.winner, "b");
+assert.equal(aView.outcome, "loss");
+assert.equal(aView.mine + aView.opp, 146.5);
+assert.equal((await call("/api/challenge/captain", { user: "2", body: { challenge_id: c1.id, player_id: aPicks[0] } })).error, "challenge_closed");
+assert.equal((await call("/api/ranking?tier=free&id=" + crd.round_id, { user: "2" })).rows.length, 0, "a challenge never enters the weekly ranking");
+
+// cancellation: nobody joined before kickoff / no lineups before the deadline
+const ck2 = Math.floor(Date.now() / 1000) + 5 * 3600;
+await call("/api/admin/round", { body: { tier: "free", title: "بلا تشكيلة", lock_at: ck2, matches: [{ home: "NOH", away: "NOA", kickoff: ck2 }] } });
+const nm = (await call("/api/round?tier=free", { user: "2" })).matches[0].id;
+const c2 = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
+sql.prepare("UPDATE z_challenges SET kickoff=? WHERE id=?").run(t0 - 5, c2.id);
+assert.equal((await call("/api/challenge/state?id=" + c2.id, { user: "2" })).challenge.cancel_reason, "no_opponent");
+const c3 = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
+await call("/api/challenge/join", { user: "4", body: { code: c3.code } });
+sql.prepare("UPDATE z_challenges SET lineup_deadline=? WHERE id=?").run(t0 - 5, c3.id);
+assert.equal((await call("/api/challenge/state?id=" + c3.id, { user: "4" })).challenge.cancel_reason, "no_lineup");
+assert.equal((await call("/api/challenge/create", { user: "2", body: { match_id: nm + 999 } })).error, "match_not_found");
+// cancellation: the draft was still open at kickoff
+const c4 = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
+await call("/api/challenge/join", { user: "4", body: { code: c4.code } });
+sql.prepare("UPDATE z_challenges SET kickoff=? WHERE id=?").run(t0 - 5, c4.id);
+assert.equal((await call("/api/challenge/state?id=" + c4.id, { user: "4" })).challenge.cancel_reason, "match_started");
+assert.ok((await call("/api/challenge/list", { user: "2" })).challenges.length >= 4);
+
 // not found / assets
 assert.equal((await call("/api/nope")).s, 404);
 assert.equal(await (await worker.fetch(new Request("https://x/"), env)).text(), "asset");
