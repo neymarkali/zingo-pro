@@ -1,6 +1,7 @@
 // ZINGO API (rebuild). Cloudflare Worker + D1. Static design is served from ./public.
 // Tiers: free | pro | vip. Points follow the agreed rules (see POINTS / settle()).
 import { CHALLENGE_SCHEMA, handleChallenge } from "./challenges.js";
+import { syncFixtures } from "./highlightly.js";
 
 const POINTS = { wdl: 2, btts: 1, cor: 1, car: 1, ex: 5 };
 const TOTAL_POINTS = [3, 2, 1]; // exact, off by 1, off by 2
@@ -719,14 +720,22 @@ export default {
     if (url.pathname === "/api/health") {
       // bot ids (digits before ":") are public; they let you compare with the bot you open the app from
       const ids = botTokens(env).map((t) => t.split(":")[0]);
-      let fixtures = null;
+      let sync = null;
+      if (url.searchParams.get("sync") === "1" && env.HIGHLIGHTLY_KEY) {
+        try { sync = await syncFixtures(env, 2); } catch (e) { sync = { error: "sync_failed" }; }
+      }
+      let fixtures = null, lastSync = null;
       try {
         const f = await env.DB.prepare("SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM z_cmatches").first();
         fixtures = { count: Number(f.n) || 0, synced_at: Number(f.t) || null };
       } catch (e) { /* tables not created yet */ }
+      try {
+        const m = await env.DB.prepare("SELECT v FROM z_meta WHERE k='hl_sync'").first();
+        lastSync = m && m.v ? JSON.parse(m.v) : null;
+      } catch (e) { /* table not created yet */ }
       return json({
         ok: true, auth: ids.length > 0, football: Boolean(env.FOOTBALL_DATA_ORG_TOKEN),
-        highlightly: Boolean(env.HIGHLIGHTLY_KEY), fixtures, bot_ids: ids,
+        highlightly: Boolean(env.HIGHLIGHTLY_KEY), fixtures, last_sync: lastSync, sync, bot_ids: ids,
       });
     }
     try {

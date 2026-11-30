@@ -2,7 +2,24 @@
 // Key: HIGHLIGHTLY_KEY (Cloudflare secret, never in the repo).
 // Free plan: 100 requests/day, so everything is cached in Workers cache + D1.
 
-const BASE = "https://soccer.highlightly.net";
+// The same key works on both: a key created on highlightly.net talks to its own
+// host, a RapidAPI key only to the RapidAPI host. Try the one that worked last.
+const BASES = [
+  { url: "https://soccer.highlightly.net", headers: {} },
+  { url: "https://football-highlights-api.p.rapidapi.com", headers: { "x-rapidapi-host": "football-highlights-api.p.rapidapi.com" } },
+];
+let baseIdx = 0;
+export const activeBase = () => BASES[baseIdx].url;
+
+// Small key/value note (z_meta) so /api/health can show why a sync failed.
+async function note(env, value) {
+  try {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)").run();
+    await env.DB.prepare(
+      "INSERT INTO z_meta (k,v) VALUES ('hl_sync',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v"
+    ).bind(JSON.stringify(value)).run();
+  } catch (e) { /* diagnostics must never break the sync */ }
+}
 // Names as the provider writes them, matched loosely (lowercase substring) so
 // "English Premier League", "LaLiga" or "UEFA Champions League" all pass.
 export const LEAGUES = [
@@ -27,29 +44,37 @@ export async function hl(env, path, { params, cacheMin = 5 } = {}) {
   const key = env.HIGHLIGHTLY_KEY;
   if (!key) return { error: "no_highlightly_key" };
   const qs = params ? "?" + new URLSearchParams(params).toString() : "";
-  const url = BASE + path + qs;
   let cache = null;
   try { cache = caches.default; } catch (e) { /* no cache outside Workers */ }
-  const cacheKey = new Request("https://zingo-cache.internal/hl/" + encodeURIComponent(url));
-  if (cache) {
-    const hit = await cache.match(cacheKey);
-    if (hit) return { data: await hit.json() };
+  let lastErr = "hl_network";
+  for (let i = 0; i < BASES.length; i++) {
+    const idx = (baseIdx + i) % BASES.length;
+    const base = BASES[idx];
+    const url = base.url + path + qs;
+    const cacheKey = new Request("https://zingo-cache.internal/hl/" + encodeURIComponent(url));
+    if (cache) {
+      const hit = await cache.match(cacheKey);
+      if (hit) return { data: await hit.json(), base: base.url };
+    }
+    let r;
+    try {
+      r = await fetch(url, { headers: { "x-rapidapi-key": key, Accept: "application/json", ...base.headers } });
+    } catch (e) {
+      lastErr = "hl_network";
+      continue;
+    }
+    if (r.status === 401 || r.status === 403) { lastErr = "hl_auth"; continue; }
+    if (r.status === 429) { lastErr = "hl_rate_limited"; continue; }
+    if (!r.ok) { lastErr = "hl_" + r.status; continue; }
+    const j = await r.json().catch(() => null);
+    if (!j) { lastErr = "hl_bad_json"; continue; }
+    if (cache) {
+      await cache.put(cacheKey, new Response(JSON.stringify(j), { headers: { "Cache-Control": "max-age=" + cacheMin * 60 } }));
+    }
+    baseIdx = idx;
+    return { data: j, base: base.url };
   }
-  let r;
-  try {
-    r = await fetch(url, { headers: { "x-rapidapi-key": key, Accept: "application/json" } });
-  } catch (e) {
-    return { error: "hl_network" };
-  }
-  if (r.status === 401 || r.status === 403) return { error: "hl_auth" };
-  if (r.status === 429) return { error: "hl_rate_limited" };
-  if (!r.ok) return { error: "hl_" + r.status };
-  const j = await r.json().catch(() => null);
-  if (!j) return { error: "hl_bad_json" };
-  if (cache) {
-    await cache.put(cacheKey, new Response(JSON.stringify(j), { headers: { "Cache-Control": "max-age=" + cacheMin * 60 } }));
-  }
-  return { data: j };
+  return { error: lastErr };
 }
 
 const normPos = (p) => {
@@ -92,7 +117,10 @@ export async function syncFixtures(env, days = 2) {
   const all = [];
   for (let d = 0; d < days; d++) {
     const r = await hl(env, "/matches", { params: { date: ymd(d), timezone: "UTC", limit: 100 }, cacheMin: 10 });
-    if (r.error) return { error: r.error, imported: 0 };
+    if (r.error) {
+      await note(env, { error: r.error, date: ymd(d), imported: 0, at: now() });
+      return { error: r.error, imported: 0 };
+    }
     for (const m of r.data.data || []) {
       if (!m.league || !m.homeTeam || !m.awayTeam) continue;
       if (BLOCKED.test(String(m.league.name || ""))) continue;
@@ -104,6 +132,7 @@ export async function syncFixtures(env, days = 2) {
   if (!chosen.length) chosen = all;
   let imported = 0;
   for (const m of chosen) { await upsertMatch(env, m); imported++; }
+  await note(env, { error: null, imported, seen: all.length, base: activeBase(), days, at: now() });
   return { ok: true, imported, seen: all.length };
 }
 
