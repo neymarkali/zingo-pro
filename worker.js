@@ -304,7 +304,7 @@ async function checkAchievements(env, tg) {
   const lvl = levelFromXp(xpRow ? xpRow.xp : 0).level;
   for (const [frame, rule] of Object.entries(FRAME_RULES)) {
     if (owned.has(frame)) continue;
-    if (rule.tier == "admin") continue; // admin_crown is never earned by the engine
+    if (rule.tier === "admin") continue; // admin_crown is never earned by the engine
     const earned = rule.level != null ? lvl >= rule.level : ACHIEVEMENTS[rule.achievement].need(stats);
     if ((rule.tier === "free" || ever.has(rule.tier)) && earned) {
       await env.DB.prepare("INSERT OR IGNORE INTO z_awards (tg,frame,round_id) VALUES (?,?,NULL)").bind(tg, frame).run();
