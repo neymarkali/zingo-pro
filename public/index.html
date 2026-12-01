@@ -306,6 +306,7 @@ function pts(tier,m,key){
     {dc1X:clamp(Math.round(.9/(p.h+p.d)),1,4),dc12:clamp(Math.round(.9/(p.h+p.a)),1,4),dcX2:clamp(Math.round(.9/(p.d+p.a)),1,4)};
 }
 let LOCK_AT=Date.now()+3*3600e3+25*60e3+12e3;
+const isLocked=()=>Date.now()>=LOCK_AT;
 
 /* ---------- Mock profile, ranking, achievements ---------- */
 // ZINGO frames: 6 PRO + 6 VIP. Animated per material. Overlay box = 293% of the avatar.
@@ -487,7 +488,7 @@ function menuHTML(){
 /* ---------- Matches ---------- */
 function optBtn(m,key,val,label,sub,fx){
   const p=S.picks[m.id]||{},saved=S.saved[m.id],on=(p[key]===val);
-  const locked=(p.ex&&key!=='ex');
+  const locked=(p.ex&&key!=='ex')||isLocked();
   // once this option is chosen, show what share of players chose the same option
   const sk=(key==='ex')?null:m.sh&&m.sh[key];
   const pc=(on&&sk&&sk[val]!=null)?sk[val]:null;
@@ -671,7 +672,9 @@ async function cinematic(to){
 /* ---------- Events ---------- */
 document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-a]');if(!b||b.disabled)return;
-  const a=b.dataset.a,v=b.dataset.v,mid=+b.dataset.m;hap('i');
+  const a=b.dataset.a,v=b.dataset.v,mid=+b.dataset.m;
+  if(isLocked()&&['pick','save','tgs','tgsave','boost','ex','exs'].includes(a)){toast('انقفل باب التوقعات، ما بتقدر تعدّل');return}
+  hap('i');
   if(a.startsWith('ad')&&a!=='adm'){await adminEvent(a,b);return}
   if(a.startsWith('ch')&&window.CHAL){await CHAL.click(a,b);return}
   if(a==='go'){if(!gate(v))return;S.tier=v;S.tab='play';await loadRound();render();scrollTo(0,0)}
