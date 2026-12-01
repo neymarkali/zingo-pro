@@ -231,6 +231,9 @@ input.tx{width:100%;background:var(--bg2);color:var(--fg);border:1px solid var(-
 .lvlb{position:absolute;right:-6px;bottom:-4px;z-index:6;min-width:16px;height:16px;padding:0 4px;border-radius:9px;background:#0b1430;border:1px solid #d9b84a;color:#ffe08a;font:800 9px/14px Cairo,sans-serif;text-align:center;box-shadow:0 0 4px rgba(217,184,74,.35)}
 .lvlb.max{border-color:#ffd86b;color:#fff3b0;box-shadow:0 0 8px rgba(255,216,107,.6)}
 .pct{display:block;font-style:normal;font-size:11px;font-weight:800;color:#8fe8ff;margin-top:2px}
+.live{display:inline-flex;align-items:center;gap:6px;color:#ff3b3b;font-weight:900}
+.live i{width:9px;height:9px;border-radius:50%;background:#ff3b3b;animation:livepulse 1.4s infinite}
+@keyframes livepulse{0%{box-shadow:0 0 0 0 rgba(255,59,59,.7)}70%{box-shadow:0 0 0 9px rgba(255,59,59,0)}100%{box-shadow:0 0 0 0 rgba(255,59,59,0)}}
 .pb{height:4px;border-radius:2px;background:rgba(255,255,255,.12);margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:var(--btn)}
 </style>
 <div id="amb"></div><div id="app"></div>
@@ -497,7 +500,7 @@ function matchHTML(m,fx){
   const boosted=S.boost===m.id;
   const mk=(t,inner,extra)=>`<div class="mk"><div class="t"><span>${t}</span>${extra||''}</div>${inner}</div>`;
   const open=S.openM===m.id;
-  let h=`<div class="card m${saved?' saved':''}" id="m${m.id}"><div class="teams"><div class="team">${crest(m.h)}<b>${H}</b></div><div class="ko">${m.t}</div><div class="team">${crest(m.a)}<b>${A}</b></div></div><button class="mtog${open?' on':''}" data-a="mtog" data-m="${m.id}">${saved?'✔ توقعك محفوظ · ':''}${open?'إخفاء الخيارات ▲':'فتح الخيارات ▼'}</button>`;
+  let h=`<div class="card m${saved?' saved':''}" id="m${m.id}"><div class="teams"><div class="team">${crest(m.h)}<b>${H}</b></div><div class="ko" data-kt="${m.kt}" data-res="${m.res?1:0}">${koHTML(m)}</div><div class="team">${crest(m.a)}<b>${A}</b></div></div><button class="mtog${open?' on':''}" data-a="mtog" data-m="${m.id}">${saved?'✔ توقعك محفوظ · ':''}${open?'إخفاء الخيارات ▲':'فتح الخيارات ▼'}</button>`;
   if(!open)return h+'</div>';
   h+='<div class="mbody">';
   const boostBtn=tier==='free'?'':`<button class="bst${boosted?' on':''}" data-a="boost" data-m="${m.id}" ${saved&&!boosted?'disabled':''}>⚡ تعزيز ×2</button>`;
@@ -545,7 +548,7 @@ function playHTML(){
   if(!MATCHES.length)return `<div class="card stack" style="text-align:center"><div class="h2">لا توجد جولة مفتوحة حالياً</div><p class="sm mute" style="margin:0">بنعلمك لما تنزل الجولة الجديدة.</p></div>`;
   const n=Object.keys(S.saved).length,tot=MATCHES.length,pr=Math.round(n/tot*100);
   const label='ZINGO '+S.tier.toUpperCase()+' · '+(S.roundTitle||'الجولة 12');
-  return `<div class="stack"><div class="card"><div class="rb"><div><div class="mute sm" style="font-weight:700">${label}</div><div class="h2" style="margin-top:2px">يُقفل باب التوقعات بعد</div></div><div class="cd" id="cd">--:--:--</div></div>
+  return `<div class="stack"><div class="card"><div class="rb"><div><div class="mute sm" style="font-weight:700">${label}</div><div class="h2" id="lockLbl" style="margin-top:2px">يُقفل باب التوقعات بعد</div></div><div class="cd" id="cd">--:--:--</div></div>
    <div class="prog"><i id="pg" style="width:${pr}%"></i></div><div class="sm mute" style="margin-top:6px" id="pgt">${n} من ${tot} مباريات محفوظة</div></div>
    ${MATCHES.map(m=>matchHTML(m)).join('')}${tgHTML()}</div>`;
 }
@@ -558,7 +561,11 @@ function tgHTML(){
 }
 function tickCd(){
   const el=$('#cd');if(!el)return;const s=Math.max(0,Math.floor((LOCK_AT-Date.now())/1000));
-  const f=n=>String(n).padStart(2,'0');el.textContent=f(Math.floor(s/3600))+':'+f(Math.floor(s%3600/60))+':'+f(s%60);
+  const f=n=>String(n).padStart(2,'0');
+  if(s<=0){el.textContent='';const l=$('#lockLbl');if(l)l.textContent='تم قفل باب التوقعات';}
+  else{el.textContent=f(Math.floor(s/3600))+':'+f(Math.floor(s%3600/60))+':'+f(s%60);}
+  // live badge: the date changes to "مباشر" as soon as a match kicks off, and back to the date when it finishes
+  document.querySelectorAll('.ko[data-kt]').forEach(k=>{const kt=+k.dataset.kt;const m={kt,res:k.dataset.res==='1'};k.innerHTML=koHTML(m)});
 }
 setInterval(tickCd,1000);
 
@@ -704,6 +711,8 @@ const errMsg=e=>ERR[e]||'صار خطأ. جرّب مرة ثانية.';
 S.acc={pro:true,vip:true};S.roundId=null;
 const hhmm=t=>new Date(t*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',hour12:false});
 const fmtKO=t=>new Date(t*1000).toLocaleString('en-GB',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+// red pulsing "مباشر" while a match is on (about 2.5 hours from kickoff), otherwise the date and time
+const koHTML=m=>{const now=Date.now()/1000;return (now>=m.kt && now<m.kt+9000 && !m.res)?'<span class="live"><i></i>مباشر</span>':fmtKO(m.kt)};
 function gate(tier){if(tier==='free')return true;if(!S.paidOpen&&!S.acc.admin){toast('قريباً');return false}if(S.acc[tier])return true;toast(tier==='pro'?'مسابقة برو تحتاج اشتراك برو':'مسابقة VIP تحتاج اشتراك VIP');return false}
 function applyMe(r){if(!r||!r.ok)return;const p=r.player;S.paidOpen=!!r.paid_open;S.consent=!!r.consent_ok;S.acc={pro:r.access.pro,vip:r.access.vip,admin:r.access.admin};
   if(p){S.name=p.name;S.emb=p.emblem;S.frameSel=p.frame||null;S.nameDays=30-r.name_locked_days}
@@ -719,7 +728,7 @@ async function loadRound(tier){
   S.picks={};S.saved={};S.boost=null;S.tg={v:S.tg.v,saved:false};
   if(!r.round){MATCHES=[];S.roundId=null;return}
   S.roundId=r.round.id;S.roundTitle=r.round.title;LOCK_AT=r.round.lock_at*1000;
-  MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,t:fmtKO(m.kickoff),cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
+  MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,t:fmtKO(m.kickoff),kt:m.kickoff,res:!!m.result,cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
   r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','ex'])if(m.pick[k])q[k]=m.pick[k];S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
   if(r.total)S.tg={v:r.total.guess,saved:true};
 }
