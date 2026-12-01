@@ -230,6 +230,7 @@ input.tx{width:100%;background:var(--bg2);color:var(--fg);border:1px solid var(-
 .adm-name{background:linear-gradient(90deg,#fff3b0,#d4af37,#fff8d6,#d4af37,#fff3b0);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:adm-shine 4s linear infinite}
 .lvlb{position:absolute;right:-6px;bottom:-4px;z-index:6;min-width:16px;height:16px;padding:0 4px;border-radius:9px;background:#0b1430;border:1px solid #d9b84a;color:#ffe08a;font:800 9px/14px Cairo,sans-serif;text-align:center;box-shadow:0 0 4px rgba(217,184,74,.35)}
 .lvlb.max{border-color:#ffd86b;color:#fff3b0;box-shadow:0 0 8px rgba(255,216,107,.6)}
+.pct{display:block;font-style:normal;font-size:11px;font-weight:800;color:#8fe8ff;margin-top:2px}
 .pb{height:4px;border-radius:2px;background:rgba(255,255,255,.12);margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:var(--btn)}
 </style>
 <div id="amb"></div><div id="app"></div>
@@ -484,7 +485,11 @@ function menuHTML(){
 function optBtn(m,key,val,label,sub,fx){
   const p=S.picks[m.id]||{},saved=S.saved[m.id],on=(p[key]===val);
   const locked=(p.ex&&key!=='ex');
-  return `<button class="o${on?' sel':''}${on&&fx?' fx':''}" data-a="pick" data-m="${m.id}" data-k="${key}" data-v="${val}" ${locked?'disabled':''}>${label}${sub!==''?`<small>+${sub}</small>`:''}</button>`;
+  // once this option is chosen, show what share of players chose the same option
+  const sk=(key==='ex')?null:m.sh&&m.sh[key];
+  const pc=(on&&sk&&sk[val]!=null)?sk[val]:null;
+  const pcTag=pc!=null?`<em class="pct">${pc}%</em>`:'';
+  return `<button class="o${on?' sel':''}${on&&fx?' fx':''}" data-a="pick" data-m="${m.id}" data-k="${key}" data-v="${val}" ${locked?'disabled':''}>${label}${sub!==''?`<small>+${sub}</small>`:''}${pcTag}</button>`;
 }
 function matchHTML(m,fx){
   const tier=S.tier,p=S.picks[m.id]||{},saved=S.saved[m.id],H=TM(m.h)[0],A=TM(m.a)[0],w=pts(tier,m,'wdl'),d=pts(tier,m,'dc1X')&&pts(tier,m,'dc');
@@ -698,6 +703,7 @@ const ERR={unauthorized:'تعذّر التحقق من حسابك. افتح ال�
 const errMsg=e=>ERR[e]||'صار خطأ. جرّب مرة ثانية.';
 S.acc={pro:true,vip:true};S.roundId=null;
 const hhmm=t=>new Date(t*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',hour12:false});
+const fmtKO=t=>new Date(t*1000).toLocaleString('en-GB',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 function gate(tier){if(tier==='free')return true;if(!S.paidOpen&&!S.acc.admin){toast('قريباً');return false}if(S.acc[tier])return true;toast(tier==='pro'?'مسابقة برو تحتاج اشتراك برو':'مسابقة VIP تحتاج اشتراك VIP');return false}
 function applyMe(r){if(!r||!r.ok)return;const p=r.player;S.paidOpen=!!r.paid_open;S.consent=!!r.consent_ok;S.acc={pro:r.access.pro,vip:r.access.vip,admin:r.access.admin};
   if(p){S.name=p.name;S.emb=p.emblem;S.frameSel=p.frame||null;S.nameDays=30-r.name_locked_days}
@@ -713,7 +719,7 @@ async function loadRound(tier){
   S.picks={};S.saved={};S.boost=null;S.tg={v:S.tg.v,saved:false};
   if(!r.round){MATCHES=[];S.roundId=null;return}
   S.roundId=r.round.id;S.roundTitle=r.round.title;LOCK_AT=r.round.lock_at*1000;
-  MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,t:hhmm(m.kickoff),cor:m.cor_line,car:m.car_line,sp:m.points}));
+  MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,t:fmtKO(m.kickoff),cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
   r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','ex'])if(m.pick[k])q[k]=m.pick[k];S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
   if(r.total)S.tg={v:r.total.guess,saved:true};
 }
