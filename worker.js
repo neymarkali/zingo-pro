@@ -396,15 +396,24 @@ async function getRound(env, user, tier, roundId) {
   const tot = await env.DB.prepare("SELECT guess,points FROM z_totals WHERE tg=? AND round_id=?").bind(user.id, r.id).first();
   const byMatch = Object.fromEntries(picks.map((p) => [p.match_id, p]));
   const settled = r.status === "settled";
+  // share of players who picked each option (only counts saved picks)
+  const shareOf = async (matchId) => {
+    const rows = (await env.DB.prepare("SELECT wdl, btts, cor, car FROM z_picks WHERE match_id=?").bind(matchId).all()).results || [];
+    const n = rows.length || 0;
+    const count = (k) => rows.reduce((o, x) => { if (x[k] != null && x[k] !== false) o[x[k]] = (o[x[k]] || 0) + 1; return o; }, {});
+    const pct = (k) => { const c = count(k); return Object.fromEntries(Object.entries(c).map(([v, x]) => [v, Math.round((x * 100) / n)])); };
+    return { n, wdl: pct("wdl"), btts: pct("btts"), cor: pct("cor"), car: pct("car") };
+  };
   return json({
     ok: true,
     round: { id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, status: r.status, locked: now() >= r.lock_at, total_goals: settled ? r.total_goals : null },
-    matches: ms.map((m) => ({
+    matches: await Promise.all(ms.map(async (m) => ({
       id: m.id, home: m.home, away: m.away, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
+      share: await shareOf(m.id),
       points: tier === "vip" && m.ph ? dynPoints(m) : null,
       result: settled ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards } : null,
       pick: byMatch[m.id] ? pickOut(byMatch[m.id]) : null,
-    })),
+    }))),
     total: tot || null,
     boost_used: picks.some((p) => p.boost),
   });
