@@ -412,7 +412,7 @@ async function getRound(env, user, tier, roundId) {
       id: m.id, home: m.home, away: m.away, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
       share: await shareOf(m.id),
       points: tier === "vip" && m.ph ? dynPoints(m) : null,
-      result: settled ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards } : null,
+      result: m.hg != null && m.ag != null ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards, scored: !!m.scored } : null,
       pick: byMatch[m.id] ? pickOut(byMatch[m.id]) : null,
     }))),
     total: tot || null,
@@ -522,23 +522,69 @@ async function adminRound(env, b) {
   return json({ ok: true, round_id: id });
 }
 
+const resultGoal = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 99 ? n : null; };
+
+// Scores every pick of one match as soon as its result is known. XP is granted once,
+// the first time the match is scored; correcting a result only updates the points.
+async function scoreMatch(env, tier, m) {
+  if (m.hg == null || m.ag == null) return { picks: 0, first: false };
+  const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE match_id=?").bind(m.id).all()).results || [];
+  const first = !m.scored;
+  const ups = picks.map((p) => env.DB.prepare("UPDATE z_picks SET points=? WHERE tg=? AND match_id=?")
+    .bind(scorePick(tier, m, p), p.tg, m.id));
+  if (ups.length) await env.DB.batch(ups);
+  if (first) {
+    for (const p of picks) {
+      const xp = xpForPick(tier, m, p);
+      if (xp) await addXp(env, p.tg, xp);
+    }
+  }
+  await env.DB.prepare("UPDATE z_matches SET scored=1 WHERE id=?").bind(m.id).run();
+  return { picks: picks.length, first };
+}
+
+// Save and score one match on its own, without waiting for the rest of the round.
+async function adminResult(env, b) {
+  const m = await env.DB.prepare("SELECT m.*, r.tier, r.status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(Number(b.match_id)).first();
+  if (!m) return fail("match_not_found", 404);
+  if (m.status === "settled") return fail("already_settled", 409);
+  const hg = resultGoal(b.hg), ag = resultGoal(b.ag);
+  if (hg == null || ag == null) return fail("bad_result");
+  const corners = b.corners == null || b.corners === "" ? null : resultGoal(b.corners);
+  const cards = b.cards == null || b.cards === "" ? null : resultGoal(b.cards);
+  await env.DB.prepare("UPDATE z_matches SET hg=?, ag=?, corners=?, cards=? WHERE id=?")
+    .bind(hg, ag, corners, cards, m.id).run();
+  const out = await scoreMatch(env, m.tier, { ...m, hg, ag, corners, cards });
+  const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM z_matches WHERE round_id=? AND (hg IS NULL OR ag IS NULL)").bind(m.round_id).first();
+  return json({ ok: true, match_id: m.id, scored: out.picks, pending: left ? left.n : 0 });
+}
+
 async function adminSettle(env, b) {
   const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=?").bind(Number(b.round_id)).first();
   if (!r) return fail("round_not_found", 404);
   if (r.status === "settled") return fail("already_settled", 409);
+  // A result can be saved for any match on its own; the rest wait for their result.
   for (const x of b.results || []) {
-    await env.DB.prepare("UPDATE z_matches SET hg=?,ag=?,corners=?,cards=? WHERE id=? AND round_id=?")
-      .bind(x.hg, x.ag, x.corners ?? null, x.cards ?? null, x.match_id, r.id).run();
+    const hg = resultGoal(x.hg), ag = resultGoal(x.ag);
+    if (hg == null || ag == null) continue;
+    const corners = x.corners == null || x.corners === "" ? null : resultGoal(x.corners);
+    const cards = x.cards == null || x.cards === "" ? null : resultGoal(x.cards);
+    await env.DB.prepare("UPDATE z_matches SET hg=?, ag=?, corners=?, cards=? WHERE id=? AND round_id=?")
+      .bind(hg, ag, corners, cards, x.match_id, r.id).run();
   }
   const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=?").bind(r.id).all()).results || [];
-  if (ms.some((m) => m.hg == null)) return fail("results_incomplete");
-  const byId = Object.fromEntries(ms.map((m) => [m.id, m]));
-  const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE round_id=?").bind(r.id).all()).results || [];
-  const ups = picks.map((p) => env.DB.prepare("UPDATE z_picks SET points=? WHERE tg=? AND match_id=?").bind(scorePick(r.tier, byId[p.match_id], p), p.tg, p.match_id));
+  let scored = 0;
+  for (const m of ms) {
+    if (m.hg == null || m.ag == null) continue;
+    scored += (await scoreMatch(env, r.tier, m)).picks;
+  }
+  const pending = ms.filter((m) => m.hg == null || m.ag == null).length;
+  if (pending) return json({ ok: true, settled: false, pending, scored, total_goals: null });
   // total goals: nearest guess wins 3/2/1 depending on distance (0/1/2); ties share the same points
   const total = ms.reduce((s, m) => s + m.hg + m.ag, 0);
   const tots = (await env.DB.prepare("SELECT * FROM z_totals WHERE round_id=?").bind(r.id).all()).results || [];
   const best = tots.length ? Math.min(...tots.map((t) => Math.abs(t.guess - total))) : 99;
+  const ups = [];
   for (const t of tots) {
     const d = Math.abs(t.guess - total);
     ups.push(env.DB.prepare("UPDATE z_totals SET points=? WHERE tg=? AND round_id=?").bind(d === best && best <= 2 ? TOTAL_POINTS[best] : 0, t.tg, r.id));
@@ -546,6 +592,7 @@ async function adminSettle(env, b) {
   ups.push(env.DB.prepare("UPDATE z_rounds SET status='settled', total_goals=? WHERE id=?").bind(total, r.id));
   if (ups.length) await env.DB.batch(ups);
   // XP for everyone who took part, then achievements and frames
+  const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE round_id=?").bind(r.id).all()).results || [];
   const tgs = [...new Set(picks.map((p) => p.tg))];
   for (const tg of tgs) {
     const mine = picks.filter((p) => p.tg === tg);
@@ -554,7 +601,7 @@ async function adminSettle(env, b) {
     await addXp(env, tg, gain);
   }
   for (const tg of tgs) await checkAchievements(env, tg);
-  return json({ ok: true, total_goals: total, scored: picks.length });
+  return json({ ok: true, settled: true, total_goals: total, scored });
 }
 
 async function adminGrant(env, b) {
@@ -568,7 +615,7 @@ async function adminRounds(env) {
   const rs = (await env.DB.prepare("SELECT * FROM z_rounds ORDER BY id DESC LIMIT 12").all()).results || [];
   const out = [];
   for (const r of rs) {
-    const ms = (await env.DB.prepare("SELECT id,home,away,kickoff,hg,ag,corners,cards FROM z_matches WHERE round_id=? ORDER BY kickoff,id").bind(r.id).all()).results || [];
+    const ms = (await env.DB.prepare("SELECT id,home,away,kickoff,hg,ag,corners,cards,scored FROM z_matches WHERE round_id=? ORDER BY kickoff,id").bind(r.id).all()).results || [];
     const c = await env.DB.prepare("SELECT COUNT(DISTINCT tg) n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
     out.push({ id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, status: r.status, total_goals: r.total_goals, players: c ? c.n : 0, matches: ms });
   }
@@ -651,18 +698,14 @@ async function adminFetchResults(env, q) {
   }
   // every finished match is scored now (its players' points show right away); the round is settled later as before
   const rnd = await env.DB.prepare("SELECT tier FROM z_rounds WHERE id=?").bind(Number(q.get("round_id"))).first();
-  const mrows = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=?").bind(Number(q.get("round_id")))).results || [];
+  const mrows = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=?").bind(Number(q.get("round_id"))).all()).results || [];
   const byId = Object.fromEntries(mrows.map((m) => [m.id, m]));
   for (const res of results) {
     const m = byId[res.match_id];
-    if (!m || m.scored || res.hg == null || res.ag == null || !rnd) continue;
-    const mm = { ...m, hg: res.hg, ag: res.ag };
-    await env.DB.prepare("UPDATE z_matches SET hg=?, ag=?, scored=1 WHERE id=?").bind(res.hg, res.ag, m.id).run();
-    const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE match_id=?").bind(m.id).all()).results || [];
-    for (const p of picks) {
-      await env.DB.prepare("UPDATE z_picks SET points=? WHERE tg=? AND match_id=?").bind(scorePick(rnd.tier, mm, p), p.tg, m.id).run();
-      await addXp(env, p.tg, xpForPick(rnd.tier, mm, p));
-    }
+    if (!m || res.hg == null || res.ag == null || !rnd) continue;
+    if (m.scored && m.hg === res.hg && m.ag === res.ag) continue; // already scored and unchanged
+    await env.DB.prepare("UPDATE z_matches SET hg=?, ag=? WHERE id=?").bind(res.hg, res.ag, m.id).run();
+    await scoreMatch(env, rnd.tier, { ...m, hg: res.hg, ag: res.ag });
   }
   return json({ ok: true, results });
 }
@@ -796,6 +839,7 @@ export default {
         if (!post) return fail("method", 405);
         if (url.pathname === "/api/admin/round/delete") return adminDeleteRound(env, body);
         if (url.pathname === "/api/admin/round") return adminRound(env, body);
+        if (url.pathname === "/api/admin/result") return adminResult(env, body);
         if (url.pathname === "/api/admin/settle") return adminSettle(env, body);
         if (url.pathname === "/api/admin/grant") return adminGrant(env, body);
       }

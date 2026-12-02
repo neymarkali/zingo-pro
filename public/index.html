@@ -501,7 +501,7 @@ function matchHTML(m,fx){
   const boosted=S.boost===m.id;
   const mk=(t,inner,extra)=>`<div class="mk"><div class="t"><span>${t}</span>${extra||''}</div>${inner}</div>`;
   const open=S.openM===m.id;
-  let h=`<div class="card m${saved?' saved':''}" id="m${m.id}"><div class="teams"><div class="team">${crest(m.h)}<b>${H}</b></div><div class="ko" data-kt="${m.kt}" data-res="${m.res?1:0}">${koHTML(m)}</div><div class="team">${crest(m.a)}<b>${A}</b></div></div><button class="mtog${open?' on':''}" data-a="mtog" data-m="${m.id}">${saved?'✔ توقعك محفوظ · ':''}${open?'إخفاء الخيارات ▲':'فتح الخيارات ▼'}</button>`;
+  let h=`<div class="card m${saved?' saved':''}" id="m${m.id}"><div class="teams"><div class="team">${crest(m.h)}<b>${H}</b></div><div class="ko" data-kt="${m.kt}" data-res="${m.res?1:0}">${m.r?`${m.r.hg} - ${m.r.ag}`:koHTML(m)}</div><div class="team">${crest(m.a)}<b>${A}</b></div></div><button class="mtog${open?' on':''}" data-a="mtog" data-m="${m.id}">${saved?'✔ توقعك محفوظ · ':''}${open?'إخفاء الخيارات ▲':'فتح الخيارات ▼'}</button>${m.r?`<div class="sm" style="text-align:center;margin-top:6px">النتيجة النهائية${m.pt!=null?` · <b style="color:${m.pt>0?'var(--ok)':'var(--bad)'}">${m.pt>0?'+':''}${m.pt} نقطة</b>`:''}</div>`:''}`;
   if(!open)return h+'</div>';
   h+='<div class="mbody">';
   const boostBtn=tier==='free'?'':`<button class="bst${boosted?' on':''}" data-a="boost" data-m="${m.id}" ${saved&&!boosted?'disabled':''}>⚡ تعزيز ×2</button>`;
@@ -566,7 +566,7 @@ function tickCd(){
   if(s<=0){el.textContent='';const l=$('#lockLbl');if(l)l.textContent='تم قفل باب التوقعات';}
   else{el.textContent=f(Math.floor(s/3600))+':'+f(Math.floor(s%3600/60))+':'+f(s%60);}
   // live badge: the date changes to "مباشر" as soon as a match kicks off, and back to the date when it finishes
-  document.querySelectorAll('.ko[data-kt]').forEach(k=>{const kt=+k.dataset.kt;const m={kt,res:k.dataset.res==='1'};k.innerHTML=koHTML(m)});
+  document.querySelectorAll('.ko[data-kt]').forEach(k=>{if(k.dataset.res==='1')return;const kt=+k.dataset.kt;const m={kt,res:false};k.innerHTML=koHTML(m)});
 }
 setInterval(tickCd,1000);
 
@@ -731,7 +731,7 @@ async function loadRound(tier){
   S.picks={};S.saved={};S.boost=null;S.tg={v:S.tg.v,saved:false};
   if(!r.round){MATCHES=[];S.roundId=null;return}
   S.roundId=r.round.id;S.roundTitle=r.round.title;LOCK_AT=r.round.lock_at*1000;
-  MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,t:fmtKO(m.kickoff),kt:m.kickoff,res:!!m.result,cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
+  MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,t:fmtKO(m.kickoff),kt:m.kickoff,res:!!m.result,r:m.result||null,pt:m.pick&&m.pick.points!=null?m.pick.points:null,cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
   r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','ex'])if(m.pick[k])q[k]=m.pick[k];S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
   if(r.total)S.tg={v:r.total.guess,saved:true};
 }
@@ -790,8 +790,9 @@ function adminHTML(){
     body=AD.rounds.length?AD.rounds.map(r=>{const st=r.status==='settled';return `<div class="card stack"><div class="row"><b class="grow">${esc(r.title)} · ${tierName[r.tier]}</b><span class="pill">${st?'منتهية':'مفتوحة'}</span></div>
       <div class="sm mute">المشاركون: ${r.players} · الإقفال: ${new Date(r.lock_at*1000).toLocaleString('en-GB',{dateStyle:'short',timeStyle:'short'})}</div>
       ${r.matches.map(m=>{const R=AD.res[m.id]||(AD.res[m.id]={hg:m.hg??'',ag:m.ag??'',corners:m.corners??'',cards:m.cards??''});return `<div class="card stack" style="padding:12px"><b>${esc(m.home)} - ${esc(m.away)}</b>
-        ${st?`<div class="sm mute">النتيجة ${m.hg}-${m.ag}</div>`:`<div class="row"><div class="grow">${fld('hg','أهداف '+esc(m.home),R.hg,`data-m="${m.id}" inputmode="numeric"`)}</div><div class="grow">${fld('ag','أهداف '+esc(m.away),R.ag,`data-m="${m.id}" inputmode="numeric"`)}</div></div><div class="row"><div class="grow">${fld('corners','الركنيات',R.corners,`data-m="${m.id}" inputmode="numeric"`)}</div><div class="grow">${fld('cards','البطاقات',R.cards,`data-m="${m.id}" inputmode="numeric"`)}</div></div>`}</div>`}).join('')}
-      ${st?`<div class="sm mute">مجموع الأهداف: ${r.total_goals}</div>`:`<button class="btn ghost" data-a="adres" data-r="${r.id}">جلب النتائج تلقائياً</button><div class="sm mute">الركنيات والبطاقات بتكتبهم بإيدك (اختياري).</div><button class="btn" data-a="adsettle" data-r="${r.id}">اعتماد النتائج وحساب النقاط</button>${r.players===0?`<button class="btn ghost" data-a="adrdel" data-r="${r.id}">حذف الجولة</button>`:''}`}</div>`}).join(''):`<div class="card"><p class="mute" style="margin:0">ما في جولات بعد.</p></div>`;
+        ${m.hg!=null&&m.ag!=null?`<div class="sm mute">النتيجة ${m.hg}-${m.ag}${m.scored?' · انحسبت النقاط':''}</div>`:''}
+        ${st?'':`<div class="row"><div class="grow">${fld('hg','أهداف '+esc(m.home),R.hg,`data-m="${m.id}" inputmode="numeric"`)}</div><div class="grow">${fld('ag','أهداف '+esc(m.away),R.ag,`data-m="${m.id}" inputmode="numeric"`)}</div></div><div class="row"><div class="grow">${fld('corners','الركنيات',R.corners,`data-m="${m.id}" inputmode="numeric"`)}</div><div class="grow">${fld('cards','البطاقات',R.cards,`data-m="${m.id}" inputmode="numeric"`)}</div></div><button class="btn ghost" data-a="admsave" data-m="${m.id}" data-r="${r.id}">حفظ نتيجة هذه المباراة</button>`}</div>`}).join('')}
+      ${st?`<div class="sm mute">مجموع الأهداف: ${r.total_goals}</div>`:`<button class="btn ghost" data-a="adres" data-r="${r.id}">جلب النتائج تلقائياً</button><div class="sm mute">الركنيات والبطاقات بتكتبهم بإيدك (اختياري).</div><button class="btn" data-a="adsettle" data-r="${r.id}">حفظ المتوفّر وحساب النقاط الآن</button><div class="sm mute">كل مباراة بتنحسب لحالها أول ما تدخل نتيجتها؛ اعتماد الجولة كاملة بيحسب مجموع الأهداف كمان.</div>${r.players===0?`<button class="btn ghost" data-a="adrdel" data-r="${r.id}">حذف الجولة</button>`:''}`}</div>`}).join(''):`<div class="card"><p class="mute" style="margin:0">ما في جولات بعد.</p></div>`;
   }else{
     body=`<div class="card stack"><div class="h2">إعطاء اشتراك</div>${fld('q','ابحث باسم اللاعب أو رقمه',AD.q)}<button class="btn ghost" data-a="adfind">بحث</button></div>`+
       AD.players.map(p=>`<div class="card stack"><div class="row"><b class="grow">${esc(p.name)}</b><span class="sm mute" dir="ltr">${esc(p.tg)}</span></div><div class="sm mute">${p.subs.length?p.subs.map(s=>tierName[s.tier]+' حتى '+new Date(s.ends_at*1000).toLocaleDateString('en-GB')).join(' · '):'بدون اشتراك'}</div>
@@ -830,11 +831,16 @@ async function adminEvent(a,b){
     if(!r.ok)return toast('تعذّر النشر: '+(r.error||''));
     AD.msg='انتشرت الجولة';AD.matches=[{h:'',a:'',k:'',cor:'9.5',car:'4.5',sh:'80',sa:'80'}];AD.title='';AD.lock='';
   }
+  else if(a==='admsave'){const R=AD.res[d.m]||{};
+    if(R.hg===''||R.hg==null||R.ag===''||R.ag==null)return toast('اكتب أهداف الفريقين');
+    const r=await API.call('/api/admin/result',{match_id:+d.m,hg:+R.hg,ag:+R.ag,corners:R.corners,cards:R.cards});
+    if(!r.ok)return toast('تعذّر الحفظ: '+(r.error||''));
+    AD.msg='انحسبت نقاط '+r.scored+' توقع لهذه المباراة'+(r.pending?' · باقي '+r.pending+' مباراة':' · اكتملت كل نتائج الجولة');await adLoadRounds()}
   else if(a==='adsettle'){const rd=AD.rounds.find(x=>x.id===+d.r);
-    const results=rd.matches.map(m=>{const R=AD.res[m.id]||{};return{match_id:m.id,hg:R.hg===''||R.hg==null?null:+R.hg,ag:R.ag===''||R.ag==null?null:+R.ag,corners:R.corners===''||R.corners==null?null:+R.corners,cards:R.cards===''||R.cards==null?null:+R.cards}});
-    if(results.some(x=>x.hg==null||x.ag==null))return toast('اكتب أهداف الفريقين لكل مباراة');
-    const r=await API.call('/api/admin/settle',{round_id:rd.id,results});if(!r.ok)return toast('تعذّر الاعتماد: '+(r.error||''));
-    AD.msg='انحسبت النقاط. مجموع الأهداف: '+r.total_goals;await adLoadRounds()}
+    const results=rd.matches.map(m=>{const R=AD.res[m.id]||{};return{match_id:m.id,hg:R.hg===''||R.hg==null?null:+R.hg,ag:R.ag===''||R.ag==null?null:+R.ag,corners:R.corners===''||R.corners==null?null:+R.corners,cards:R.cards===''||R.cards==null?null:+R.cards}}).filter(x=>x.hg!=null&&x.ag!=null);
+    if(!results.length)return toast('اكتب نتيجة مباراة وحدة على الأقل');
+    const r=await API.call('/api/admin/settle',{round_id:rd.id,results});if(!r.ok)return toast('تعذّر الحفظ: '+(r.error||''));
+    AD.msg=r.settled?'انحسبت النقاط واعتُمدت الجولة. مجموع الأهداف: '+r.total_goals:'انحسبت نقاط '+r.scored+' توقع. باقي '+r.pending+' مباراة بلا نتيجة';await adLoadRounds()}
   else if(a==='adrdel'){const r=await API.call('/api/admin/round/delete',{round_id:+d.r});if(!r.ok)return toast('تعذّر الحذف: '+(r.error||''));await adLoadRounds()}
   else if(a==='adfind')await adFind();
   else if(a==='adgrant'){const r=await API.call('/api/admin/grant',{tg:d.tg,tier:d.t,days:30});if(!r.ok)return toast('تعذّر: '+(r.error||''));AD.msg='انعطى الاشتراك';await adFind()}

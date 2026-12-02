@@ -271,8 +271,24 @@ const bad = await call("/api/admin/fixtures?from=2026-11-29&to=2026-12-03");
 assert.equal(bad.error, "plan_restricted"); assert.match(bad.detail, /الخطة المجانية/);
 delete env.FDO_FAIL;
 const er = await call("/api/admin/round", { body: { tier: "free", title: "auto", lock_at: lock, matches: [{ home: "Barcelona", away: "Real Madrid", kickoff: lock, ext_id: 501 }, { home: "X", away: "Y", kickoff: lock, ext_id: 502 }] } });
+const erView = await call("/api/round?tier=free&id=" + er.round_id, { user: "2" });
+const m501 = erView.matches.find((m) => m.home === "Barcelona");
+const mPending = erView.matches.find((m) => m.home === "X");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: m501.id, wdl: "1" } })).ok, true);
 const fr = await call("/api/admin/results?round_id=" + er.round_id);
 assert.deepEqual(fr.results.map((x) => `${x.hg},${x.ag}`).sort(), ["3,1", "null,null"], "finished match gets score, pending stays empty");
+const erAfter = await call("/api/round?tier=free&id=" + er.round_id, { user: "2" });
+const mAfter = erAfter.matches.find((m) => m.id === m501.id);
+assert.deepEqual(mAfter.result, { hg: 3, ag: 1, corners: null, cards: null, scored: true }, "the finished match shows its result right away");
+assert.equal(mAfter.pick.points, 2, "the pick is scored as soon as its match ends");
+assert.equal(erAfter.round.status, "open", "one finished match does not settle the whole round");
+const erRk = await call("/api/ranking?tier=free&id=" + er.round_id, { user: "2" });
+assert.equal(erRk.rows.find((x) => x.rank === 1).points, 2, "the ranking counts a finished match before the round ends");
+const partial = await call("/api/admin/settle", { body: { round_id: er.round_id, results: [] } });
+assert.deepEqual([partial.settled, partial.pending], [false, 1], "saving partial results does not wait for the whole round");
+const one = await call("/api/admin/result", { body: { match_id: mPending.id, hg: 0, ag: 0 } });
+assert.deepEqual([one.ok, one.pending], [true, 0], "a match with no provider id is saved and scored on its own");
+assert.equal((await call("/api/round?tier=free&id=" + er.round_id, { user: "2" })).matches.find((m) => m.id === mPending.id).result.hg, 0);
 assert.equal((await call("/api/admin/fixtures?from=2026-11-29&to=2026-12-03", { user: "2" })).s, 403);
 
 // ---------- friend challenge ----------
