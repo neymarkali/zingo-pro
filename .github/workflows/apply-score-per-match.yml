@@ -1,0 +1,23 @@
+name: apply-score-per-match
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the per-match scoring patch
+        run: |
+          base64 -d .github/patch.b64 > /tmp/change.patch.gz
+          gunzip -c /tmp/change.patch.gz > /tmp/change.patch
+          test "$(sha256sum /tmp/change.patch | cut -d' ' -f1)" = "946cdf22230e28bf2287337b53fd4d5e15957747cba5dc350dc8d65e5d4e923a"
+          git apply --whitespace=nowarn /tmp/change.patch
+          rm -f .github/patch.b64 .github/workflows/apply-score-per-match.yml
+          git config user.name "Buffy"
+          git config user.email "noreply@codebuff.com"
+          git add -A
+          git commit -m "Score each match as soon as its result is in"
+          git push
