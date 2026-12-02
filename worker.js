@@ -83,6 +83,7 @@ async function ensureSchema(env) {
   if (schemaReady) return;
   await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN ext_id INTEGER").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN scored INTEGER NOT NULL DEFAULT 0").run(); } catch (e) { /* column already exists */ }
   // friend challenge: real provider matches, photos and predicted lineups
   for (const sql of [
     "ALTER TABLE z_challenges ADD COLUMN src TEXT NOT NULL DEFAULT 'match'",
@@ -549,7 +550,6 @@ async function adminSettle(env, b) {
   for (const tg of tgs) {
     const mine = picks.filter((p) => p.tg === tg);
     let gain = 0;
-    for (const p of mine) gain += xpForPick(r.tier, byId[p.match_id], p);
     if (mine.length === ms.length && ms.length > 0) gain += XP.weekly;
     await addXp(env, tg, gain);
   }
@@ -648,6 +648,21 @@ async function adminFetchResults(env, q) {
     const m = r.data;
     const done = m.status === "FINISHED" && m.score && m.score.fullTime && m.score.fullTime.home != null && m.score.fullTime.away != null;
     results.push({ match_id: x.id, status: m.status || "UNKNOWN", hg: done ? m.score.fullTime.home : null, ag: done ? m.score.fullTime.away : null });
+  }
+  // every finished match is scored now (its players' points show right away); the round is settled later as before
+  const rnd = await env.DB.prepare("SELECT tier FROM z_rounds WHERE id=?").bind(Number(q.get("round_id"))).first();
+  const mrows = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=?").bind(Number(q.get("round_id")))).results || [];
+  const byId = Object.fromEntries(mrows.map((m) => [m.id, m]));
+  for (const res of results) {
+    const m = byId[res.match_id];
+    if (!m || m.scored || res.hg == null || res.ag == null || !rnd) continue;
+    const mm = { ...m, hg: res.hg, ag: res.ag };
+    await env.DB.prepare("UPDATE z_matches SET hg=?, ag=?, scored=1 WHERE id=?").bind(res.hg, res.ag, m.id).run();
+    const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE match_id=?").bind(m.id).all()).results || [];
+    for (const p of picks) {
+      await env.DB.prepare("UPDATE z_picks SET points=? WHERE tg=? AND match_id=?").bind(scorePick(rnd.tier, mm, p), p.tg, m.id).run();
+      await addXp(env, p.tg, xpForPick(rnd.tier, mm, p));
+    }
   }
   return json({ ok: true, results });
 }
