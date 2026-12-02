@@ -28,6 +28,7 @@ Set `HIGHLIGHTLY_KEY` as a Worker secret (Dashboard → Settings → Variables a
 - Paid contests stay closed until `PAID_OPEN=1`; admins can always test them.
 - A challenge drafts 11 players per side from both lineups (goalkeeper first, then 4-3-3), turns alternate A/B, a picked player is closed to both, and each pick has 10 seconds before the server picks at random for the player on the clock.
 - Match results and points are saved per match as soon as its score is known; the round itself settles (total goals and weekly XP) only when every match has a result.
+- This happens automatically: a Cron Trigger (`*/10 * * * *` in `wrangler.toml`) polls football-data.org for every match past kickoff + 105 minutes, writes the final score, scores the picks and settles the round. Opening the round or the ranking also runs the same pass in the background (at most once every 2 minutes). A match created by hand is linked to its fixture when both club names match, so it gets its result too. Redeploy the Worker after changing the trigger.
 - A challenge is cancelled when the friend does not join before kickoff, when the lineups are missing 60 minutes before kickoff, or when the draft is still open at kickoff. Both squads must be locked with a captain.
 - Challenge points are the match ratings from the provider; the captain counts twice. A player who did not play is replaced by the substitute who came on in his position, and scores zero when there is none. Results wait until every rating is in, and challenges never enter the weekly ranking or grant XP.
 

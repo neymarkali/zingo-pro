@@ -572,6 +572,12 @@ async function adminSettle(env, b) {
     await env.DB.prepare("UPDATE z_matches SET hg=?, ag=?, corners=?, cards=? WHERE id=? AND round_id=?")
       .bind(hg, ag, corners, cards, x.match_id, r.id).run();
   }
+  return json(await finalizeRound(env, r));
+}
+
+// Scores every match that already has a result and settles the round once none is missing.
+// Shared by the admin save button and the automatic provider sync.
+async function finalizeRound(env, r) {
   const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=?").bind(r.id).all()).results || [];
   let scored = 0;
   for (const m of ms) {
@@ -579,7 +585,7 @@ async function adminSettle(env, b) {
     scored += (await scoreMatch(env, r.tier, m)).picks;
   }
   const pending = ms.filter((m) => m.hg == null || m.ag == null).length;
-  if (pending) return json({ ok: true, settled: false, pending, scored, total_goals: null });
+  if (pending) return { ok: true, settled: false, pending, scored, total_goals: null };
   // total goals: nearest guess wins 3/2/1 depending on distance (0/1/2); ties share the same points
   const total = ms.reduce((s, m) => s + m.hg + m.ag, 0);
   const tots = (await env.DB.prepare("SELECT * FROM z_totals WHERE round_id=?").bind(r.id).all()).results || [];
@@ -601,7 +607,7 @@ async function adminSettle(env, b) {
     await addXp(env, tg, gain);
   }
   for (const tg of tgs) await checkAchievements(env, tg);
-  return json({ ok: true, settled: true, total_goals: total, scored });
+  return { ok: true, settled: true, total_goals: total, scored };
 }
 
 async function adminGrant(env, b) {
@@ -711,6 +717,88 @@ async function adminFetchResults(env, q) {
 }
 
 // ---------- router ----------
+// ---------- automatic results (no admin click) ----------
+// A match is polled once it is past 90 minutes. As soon as the provider marks it
+// FINISHED its score is saved, every pick is scored, and the round settles itself
+// when no match is left waiting — so points reach the ranking before the round ends.
+const FT_AFTER = 105 * 60;      // kickoff + 105 minutes
+const AUTO_MIN_GAP = 120;       // at most one automatic pass every 2 minutes
+
+const teamKey = (s) => String(s || "")
+  .toLowerCase()
+  .replace(/\b(fc|cf|sc|ac|afc|club|cd|ud|sv|the)\b/g, " ")
+  .replace(/[^a-z0-9\u0600-\u06ff ]+/g, " ")
+  .replace(/\s+/g, " ")
+  .trim();
+// true when two club names clearly mean the same club ("FC Barcelona" ~ "Barcelona")
+function sameName(a, b) {
+  const x = teamKey(a), y = teamKey(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const [small, big] = x.length <= y.length ? [x, y] : [y, x];
+  return small.length >= 4 && big.includes(small);
+}
+// A match created by hand has no provider id: find it in that day's fixtures.
+async function providerIdFor(env, m) {
+  if (m.ext_id) return Number(m.ext_id);
+  const date = new Date(Number(m.kickoff) * 1000).toISOString().slice(0, 10);
+  for (const comp of Object.keys(FD_CODE)) {
+    const r = await fdo(env, `/competitions/${FD_CODE[comp]}/matches?dateFrom=${date}&dateTo=${date}`);
+    if (r.error) continue;
+    const hit = (r.data.matches || []).find((x) => {
+      const hours = Math.abs(Date.parse(x.utcDate) / 1000 - Number(m.kickoff));
+      const h = x.homeTeam || {}, a = x.awayTeam || {};
+      return hours < 6 * 3600 && sameName(h.shortName || h.name, m.home) && sameName(a.shortName || a.name, m.away);
+    });
+    if (hit) {
+      await env.DB.prepare("UPDATE z_matches SET ext_id=? WHERE id=?").bind(Number(hit.id), m.id).run();
+      return Number(hit.id);
+    }
+  }
+  return null;
+}
+
+async function autoResults(env, { force = false, limit = 8 } = {}) {
+  if (!env.FOOTBALL_DATA_ORG_TOKEN) return { error: "no_football_token" };
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)").run();
+  const last = await env.DB.prepare("SELECT v FROM z_meta WHERE k='auto_results'").first().catch(() => null);
+  const at = last && last.v ? Number(JSON.parse(last.v).at) || 0 : 0;
+  if (!force && now() - at < AUTO_MIN_GAP) return { ok: true, cached: true };
+  const due = (await env.DB.prepare(
+    `SELECT m.*, r.tier AS round_tier FROM z_matches m JOIN z_rounds r ON r.id=m.round_id
+      WHERE r.status='open' AND m.kickoff < ? AND (m.hg IS NULL OR m.ag IS NULL OR m.scored=0)
+      ORDER BY m.kickoff LIMIT ?`
+  ).bind(now() - FT_AFTER, limit).all()).results || [];
+  const touched = new Set();
+  let checked = 0, filled = 0, error = null;
+  for (const m of due) {
+    const extId = await providerIdFor(env, m);
+    if (!extId) continue;
+    const r = await fdo(env, "/matches/" + extId);
+    if (r.error) { error = r.error; break; } // bad token / quota: stop this pass
+    checked++;
+    const g = r.data || {};
+    const ft = g.score && g.score.fullTime;
+    if (g.status !== "FINISHED" || !ft || ft.home == null || ft.away == null) continue;
+    const hg = Number(ft.home), ag = Number(ft.away);
+    if (m.scored && m.hg === hg && m.ag === ag) continue;
+    await env.DB.prepare("UPDATE z_matches SET hg=?, ag=? WHERE id=?").bind(hg, ag, m.id).run();
+    await scoreMatch(env, m.round_tier, { ...m, hg, ag });
+    touched.add(m.round_id);
+    filled++;
+  }
+  const settled = [];
+  for (const rid of touched) {
+    const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=? AND status='open'").bind(rid).first();
+    if (!r) continue;
+    const out = await finalizeRound(env, r);
+    if (out.settled) settled.push(rid);
+  }
+  await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('auto_results',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+    .bind(JSON.stringify({ at: now(), checked, filled, settled, error })).run().catch(() => {});
+  return { ok: true, checked, filled, settled, error };
+}
+
 // ---------- Telegram bot chat: terms before /start ----------
 const TG_TERMS_PARTS = ["شروط الاستخدام وإخلاء المسؤولية (١ من ٣)\n\n١. طبيعة الخدمة: ZINGO مسابقة توقعات كروية مجانية للترفيه فقط. ليست مراهنة ولا نشاطاً مالياً، ولا يُدفع فيها أي مبلغ مقابل الفوز.\n\n٢. النتائج والمصادر: تُحسب النقاط بناءً على بيانات من مصادر خارجية لمزوّدي بيانات المباريات. قد تحدث أخطاء أو تأخير أو انقطاع في هذه المصادر، والإدارة لا تضمن دقتها أو توفرها بشكل كامل.\n\n٣. الجوائز: أي جائزة تُعلن لاحقاً داخل التطبيق لها شروط منفصلة تُعرض قبل المشاركة فيها. لا يوجد أي وعد بالربح، ولا تلتزم الإدارة بأي جائزة غير معلنة رسمياً.\n\n٤. العمر: يجب أن يكون عمرك ١٨ سنة أو أكثر. إذا كنت دون ذلك، فالمشاركة تكون بموافقة ولي أمرك، وأنت مسؤول عن التأكد من ذلك.\n\n٥. مسؤولية الحساب: أنت مسؤول عن كل نشاط يتم عبر حسابك في تلغرام، وعن حماية جهازك وحسابك من الاستخدام غير المصرّح به.", "شروط الاستخدام وإخلاء المسؤولية (٢ من ٣)\n\n٦. الاسم والشعار: لا يُسمح بأسماء مسيئة أو تحريضية أو منتحلة لشخصيات أو جهات. تحتفظ الإدارة بحق تغيير أو حذف أي اسم أو شعار غير مناسب دون إشعار مسبق.\n\n٧. النزاهة: ممنوع فتح حسابات متعددة، أو استخدام برامج آلية، أو التلاعب بالنتائج، أو استغلال أي ثغرة. تحتفظ الإدارة بحق تعليق الحساب أو إغلاقه، وإلغاء النقاط والإنجازات والإطارات المكتسبة بطريقة مخالفة.\n\n٨. المحتوى: أنت مسؤول عن أي محتوى تكتبه أو تعرضه داخل التطبيق. يُمنع المحتوى المخالف للقانون أو الآداب، أو الذي يسيء لأفراد أو جهات.\n\n٩. البيانات: نحفظ اسمك وشعارك وتوقعاتك ونقاطك وإنجازاتك ومعرّف حسابك في تلغرام. لا نطلب رقم هاتفك ولا بيانات بطاقات أو حسابات بنكية داخل التطبيق، وتُستخدم البيانات لتشغيل الخدمة وتحسينها فقط.\n\n١٠. حذف البيانات: يحق لك طلب حذف حسابك وبياناتك بالتواصل مع الإدارة، وقد تبقى بعض السجلات بالقدر الذي يفرضه القانون أو لمنع الاحتيال.", "شروط الاستخدام وإخلاء المسؤولية (٣ من ٣)\n\n١١. تغيّر الخدمة: قد تُعدَّل المسابقة أو تُضاف أو تُحذف ميزات، أو تتوقف مؤقتاً للصيانة أو لأسباب فنية. وأي تغيير جوهري سيُعلن داخل التطبيق.\n\n١٢. حدود المسؤولية: تُقدَّم الخدمة \"كما هي\" و\"حسب التوفر\". إلى أقصى حد يسمح به القانون، لا تتحمل الإدارة أي مسؤولية عن أي خسارة أو ضرر مباشر أو غير مباشر ناتج عن استخدام الخدمة أو عدم القدرة على استخدامها، أو عن أخطاء في البيانات أو النتائج أو انقطاع الاتصال.\n\n١٣. التعويض: توافق على تعويض الإدارة عن أي مطالبة تنشأ عن مخالفتك لهذه الشروط أو إساءة استخدامك للخدمة.\n\n١٤. الملكية الفكرية: الشعارات والتصاميم والنصوص والكود داخل التطبيق ملك للإدارة، ولا يجوز نسخها أو إعادة استخدامها دون إذن.\n\n١٥. القانون والنزاعات: تخضع هذه الشروط للقوانين المعمول بها في الدولة التي تقيم فيها الإدارة، وتُحل النزاعات بالطرق الودية أولاً.\n\n١٦. التعديل: يحق للإدارة تعديل هذه الشروط، وسيُطلب منك الموافقة من جديد عند أي تغيير جوهري.\n\n١٧. الموافقة: بالضغط على زر \"أوافق\" تقر بأنك قرأت هذه الشروط بالكامل وفهمتها ووافقت عليها، وأنك تتحمل المسؤولية عن استخدامك للخدمة.\n\nالإصدار 2026-11-v1"];
 const TG_SHORT_TEXT = "👋 أهلاً بك في ZINGO!\n\nقبل ما تبلّش، هالنقاط لازم تكون واضحة:\n\n✅ المسابقة مجانية وللترفيه فقط\n🚫 مش مراهنة، وما في وعد بربح\n⚽ النتايج معتمدة على مصادر خارجية، وممكن تصير أخطاء\n🎁 أي جائزة لها شروط منفصلة وتنعلن رسمياً\n🔞 العمر ١٨+ (أو بموافقة ولي الأمر)\n🔒 بياناتك: اسم، شعار، توقعات، ومعرّف تلغرام. ما بنطلب رقم هاتفك ولا بيانات دفع\n⚠️ ممنوع الحسابات المتعددة والغش، والإدارة بتقدر توقف أي حساب مخالف\n🛠 الخدمة \"كما هي\"، وما بنتحمل خسائر ناتجة عن استخدامها\n\nبالضغط على \"أوافق\" بتكون قرأت هالنقاط ووافقت عليها.\nالشروط الكاملة متاحة بالزر \"📄\".";
@@ -780,7 +868,14 @@ async function handleTelegram(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  // Cron Trigger: pulls finished results and scores the matches on its own.
+  async scheduled(event, env, ctx) {
+    await ensureSchema(env);
+    const run = autoResults(env, { force: true, limit: 10 }).catch((e) => console.error("auto results", e));
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(run);
+    await run;
+  },
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/tg-webhook") return handleTelegram(request, env);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
@@ -817,6 +912,11 @@ export default {
       const post = request.method === "POST";
       const body = post ? await request.json().catch(() => ({})) : {};
       const q = url.searchParams;
+      // Opening the round or the ranking also refreshes finished matches in the
+      // background, so a score shows up even if the cron has not run yet (throttled).
+      if (!post && ctx && typeof ctx.waitUntil === "function" && (url.pathname === "/api/round" || url.pathname === "/api/ranking")) {
+        ctx.waitUntil(autoResults(env, { limit: 6 }).catch(() => {}));
+      }
       if (url.pathname.startsWith("/api/challenge")) return handleChallenge(request, env, user, url.pathname, q, body);
       switch (url.pathname) {
         case "/api/me": return me(env, user);

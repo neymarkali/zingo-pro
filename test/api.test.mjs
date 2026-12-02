@@ -291,6 +291,19 @@ assert.deepEqual([one.ok, one.pending], [true, 0], "a match with no provider id 
 assert.equal((await call("/api/round?tier=free&id=" + er.round_id, { user: "2" })).matches.find((m) => m.id === mPending.id).result.hg, 0);
 assert.equal((await call("/api/admin/fixtures?from=2026-11-29&to=2026-12-03", { user: "2" })).s, 403);
 
+// automatic results: the scheduled sync scores a finished match without any admin click
+const ar2 = await call("/api/admin/round", { body: { tier: "free", title: "auto", lock_at: lock, matches: [{ home: "Barcelona", away: "Real Madrid", kickoff: t0 - 7200, ext_id: 501 }] } });
+const av0 = await call("/api/round?tier=free&id=" + ar2.round_id, { user: "2" });
+assert.equal(av0.matches[0].result, null, "no result before the sync runs");
+await call("/api/predict", { user: "2", body: { match_id: av0.matches[0].id, wdl: "1" } });
+await worker.scheduled({}, env, { waitUntil: () => {} });
+const av1 = await call("/api/round?tier=free&id=" + ar2.round_id, { user: "2" });
+assert.deepEqual(av1.matches[0].result, { hg: 3, ag: 1, corners: null, cards: null, scored: true }, "the sync saved the provider score");
+assert.equal(av1.matches[0].pick.points, 2, "the pick is scored as soon as the match finishes");
+assert.equal(av1.round.status, "settled", "the round settles itself once no result is missing");
+assert.equal(av1.round.total_goals, 4);
+assert.equal((await call("/api/ranking?tier=free&id=" + ar2.round_id, { user: "2" })).rows.find((x) => x.rank === 1).points, 2, "the ranking shows the points before the admin settles anything");
+
 // ---------- friend challenge ----------
 const ck = Math.floor(Date.now() / 1000) + 6 * 3600;
 const crd = await call("/api/admin/round", { body: { tier: "free", title: "تحدي", lock_at: ck, matches: [{ home: "HOM", away: "AWY", kickoff: ck }] } });
