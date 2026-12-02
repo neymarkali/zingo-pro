@@ -84,6 +84,8 @@ async function ensureSchema(env) {
   await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN ext_id INTEGER").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN scored INTEGER NOT NULL DEFAULT 0").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN home_crest TEXT").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN away_crest TEXT").run(); } catch (e) { /* column already exists */ }
   // friend challenge: real provider matches, photos and predicted lineups
   for (const sql of [
     "ALTER TABLE z_challenges ADD COLUMN src TEXT NOT NULL DEFAULT 'match'",
@@ -409,7 +411,7 @@ async function getRound(env, user, tier, roundId) {
     ok: true,
     round: { id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, status: r.status, locked: now() >= r.lock_at, total_goals: settled ? r.total_goals : null },
     matches: await Promise.all(ms.map(async (m) => ({
-      id: m.id, home: m.home, away: m.away, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
+      id: m.id, home: m.home, away: m.away, home_crest: m.home_crest || null, away_crest: m.away_crest || null, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
       share: await shareOf(m.id),
       points: tier === "vip" && m.ph ? dynPoints(m) : null,
       result: m.hg != null && m.ag != null ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards, scored: !!m.scored } : null,
@@ -515,8 +517,8 @@ async function adminRound(env, b) {
     // optional team strengths (0-100) fix the VIP odds at creation time
     const d = (Number(m.str_home ?? 80) - Number(m.str_away ?? 80)) + 3;
     const ph0 = 1 / (1 + Math.pow(10, -d / 12)), pd = Math.max(0.18, 0.3 - 0.012 * Math.abs(d)), r = 1 - pd;
-    return env.DB.prepare("INSERT INTO z_matches (round_id,home,away,kickoff,cor_line,car_line,ph,pd,pa,ext_id) VALUES (?,?,?,?,?,?,?,?,?,?)")
-      .bind(id, m.home, m.away, Number(m.kickoff), m.cor_line ?? 9.5, m.car_line ?? 4.5, r * ph0, pd, r * (1 - ph0), m.ext_id ? Number(m.ext_id) : null);
+    return env.DB.prepare("INSERT INTO z_matches (round_id,home,away,kickoff,cor_line,car_line,ph,pd,pa,ext_id,home_crest,away_crest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(id, m.home, m.away, Number(m.kickoff), m.cor_line ?? 9.5, m.car_line ?? 4.5, r * ph0, pd, r * (1 - ph0), m.ext_id ? Number(m.ext_id) : null, m.home_crest || null, m.away_crest || null);
   });
   await env.DB.batch(stmts);
   return json({ ok: true, round_id: id });
@@ -686,7 +688,7 @@ async function adminFixtures(env, q) {
     if (r.error) return json({ ok: false, error: r.error, detail: r.detail }, 502);
     for (const m of r.data.matches || []) {
       if (!replay && m.status !== "SCHEDULED" && m.status !== "TIMED") continue;
-      out.push({ ext_id: m.id, home: m.homeTeam.shortName || m.homeTeam.name, away: m.awayTeam.shortName || m.awayTeam.name, kickoff: Math.floor(Date.parse(m.utcDate) / 1000), comp: c });
+      out.push({ ext_id: m.id, home: m.homeTeam.shortName || m.homeTeam.name, away: m.awayTeam.shortName || m.awayTeam.name, home_crest: m.homeTeam.crest || null, away_crest: m.awayTeam.crest || null, kickoff: Math.floor(Date.parse(m.utcDate) / 1000), comp: c });
     }
   }
   return json({ ok: true, matches: out });
@@ -751,7 +753,8 @@ async function providerIdFor(env, m) {
       return hours < 6 * 3600 && sameName(h.shortName || h.name, m.home) && sameName(a.shortName || a.name, m.away);
     });
     if (hit) {
-      await env.DB.prepare("UPDATE z_matches SET ext_id=? WHERE id=?").bind(Number(hit.id), m.id).run();
+      const h = hit.homeTeam || {}, a = hit.awayTeam || {};
+      await env.DB.prepare("UPDATE z_matches SET ext_id=?, home_crest=COALESCE(home_crest,?), away_crest=COALESCE(away_crest,?) WHERE id=?").bind(Number(hit.id), h.crest || null, a.crest || null, m.id).run();
       return Number(hit.id);
     }
   }

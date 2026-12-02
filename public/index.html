@@ -36,7 +36,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .sw i{position:absolute;top:3px;bottom:3px;width:calc(50% - 3px);border-radius:999px;background:var(--btn);box-shadow:0 0 16px var(--glow);transition:transform .35s cubic-bezier(.3,.8,.3,1);inset-inline-start:auto;left:3px}
 .sw[data-v="vip"] i{transform:translateX(100%)}
 /* Primitives */
-.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:18px;padding:14px;contain:layout paint}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;padding:10px;contain:layout paint}
 .stack{display:flex;flex-direction:column;gap:12px}
 .row{display:flex;align-items:center;gap:10px}.grow{flex:1;min-width:0}
 .h2{font-weight:900;font-size:20px;margin:0}
@@ -66,19 +66,21 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .rb{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}
 .cd{font:800 30px/1 var(--f-logo);letter-spacing:.06em;direction:ltr;color:var(--accent2);text-shadow:0 0 14px var(--glow)}
 .prog{height:6px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden;margin-top:10px}.prog i{display:block;height:100%;background:var(--btn);transition:width .4s}
-.m{display:flex;flex-direction:column;gap:12px}
-.teams{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:center;text-align:center}
-.team b{display:block;font-size:14px;font-weight:700;margin-top:4px}
-.crest{width:56px;height:56px;margin:0 auto;display:block;filter:drop-shadow(0 4px 8px rgba(0,0,0,.5))}
-.ko{font:800 24px/1 var(--f-logo);direction:ltr;color:var(--accent2)}
+.m{display:flex;flex-direction:column;gap:8px;position:relative;overflow:hidden}
+.m::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.16) 50%,transparent 70%);transform:translateX(-120%);animation:mshine 4.5s ease-in-out infinite}
+@keyframes mshine{55%,100%{transform:translateX(120%)}}
+.teams{display:grid;grid-template-columns:1fr auto 1fr;gap:4px;align-items:center;text-align:center}
+.team b{display:block;font-size:12px;font-weight:700;margin-top:2px}
+.crest{width:40px;height:40px;margin:0 auto;display:block;filter:drop-shadow(0 3px 6px rgba(0,0,0,.5));border-radius:6px;object-fit:contain;background:rgba(255,255,255,.06)}
+.ko{font:800 18px/1 var(--f-logo);direction:ltr;color:var(--accent2)}
 /* the card mirrors the pitch: home team on the right, so its goals sit on the right too */
 .sc{display:inline-flex;align-items:baseline;gap:7px;direction:rtl}
 .sc i{font-style:normal;opacity:.6}
-.mk{border-top:1px dashed var(--line);padding-top:10px}
-.mk .t{display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--mute);margin-bottom:7px;font-weight:700}
+.mk{border-top:1px dashed var(--line);padding-top:7px}
+.mk .t{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--mute);margin-bottom:5px;font-weight:700}
 .opts{display:grid;gap:7px}.o2{grid-template-columns:repeat(2,1fr)}.o3{grid-template-columns:repeat(3,1fr)}
-.o{position:relative;padding:10px 4px;border-radius:12px;background:var(--bg2);border:1px solid var(--line);font-weight:800;font-size:15px;transition:transform .12s,background .2s,border-color .2s,box-shadow .2s}
-.o small{display:block;font-size:11px;font-weight:700;color:var(--accent2);opacity:.85;margin-top:1px}
+.o{position:relative;padding:7px 3px;border-radius:10px;background:var(--bg2);border:1px solid var(--line);font-weight:800;font-size:13px;transition:transform .12s,background .2s,border-color .2s,box-shadow .2s}
+.o small{display:block;font-size:10px;font-weight:700;color:var(--accent2);opacity:.85;margin-top:1px}
 .o:active{transform:scale(.94)}
 .o.sel{background:var(--btn);color:var(--btn-fg);border-color:transparent;box-shadow:0 0 18px var(--glow)}.o.sel small{color:var(--btn-fg)}
 .o.sel::after{content:"";position:absolute;inset:0;border-radius:12px;box-shadow:0 0 0 0 var(--glow);animation:ping .5s ease-out}
@@ -135,7 +137,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .fo{text-align:center;font-size:11px;padding:0 4px 10px;border-radius:16px;background:var(--card);border:1px solid var(--line);overflow:visible}
 .fo .mini{width:44px;height:44px;margin:44px auto 46px}
 .fo.lk{opacity:.5}
-.mtog{display:block;width:100%;margin:10px 0 0;padding:8px;border-radius:12px;background:transparent;border:1px dashed var(--line);color:var(--accent2);font-weight:700;font-size:13px;font-family:inherit;cursor:pointer}
+.mtog{display:block;width:100%;margin:6px 0 0;padding:6px;border-radius:10px;background:transparent;border:1px dashed var(--line);color:var(--accent2);font-weight:700;font-size:12px;font-family:inherit;cursor:pointer}
 .mtog.on{border-style:solid}
 .mbody{margin-top:4px}
 .egrid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
@@ -458,6 +460,7 @@ const app=$('#app');
 const tierName={free:'فري',pro:'برو',vip:'VIP'};
 const abbr=k=>{const s=String(k);if(s.length<=3)return s;const l=s.replace(/[^A-Za-z]/g,'');return l.length>=3?l.slice(0,3).toUpperCase():s.replace(/\s/g,'').slice(0,2)};
 const crest=(k)=>emblem({sh:'shield',c1:TM(k)[1],c2:TM(k)[2],c3:TM(k)[3]},abbr(k));
+const teamCrest=(key,url)=>url?`<img class="crest" src="${esc(url)}" alt="" loading="lazy" onerror="this.outerHTML=${JSON.stringify(crest(key))}">`:crest(key);
 function frameOf(){ return S.frameSel||null }
 function lvlBadge(l){return l?`<span class="lvlb${l>=30?' max':''}">${l}</span>`:''}
 function avatarHTML(frameId,i,size,lvl){return `<div class="${size==='mini'?'mini':'av'}">${emblem(EMBLEMS[i])}${zingoFrameHTML(frameId)}${lvlBadge(lvl)}</div>`}
@@ -504,7 +507,7 @@ function matchHTML(m,fx){
   const boosted=S.boost===m.id;
   const mk=(t,inner,extra)=>`<div class="mk"><div class="t"><span>${t}</span>${extra||''}</div>${inner}</div>`;
   const open=S.openM===m.id;
-  let h=`<div class="card m${saved?' saved':''}" id="m${m.id}"><div class="teams"><div class="team">${crest(m.h)}<b>${H}</b></div><div class="ko" data-kt="${m.kt}" data-res="${m.res?1:0}">${m.r?`<span class="sc"><b>${m.r.hg}</b><i>-</i><b>${m.r.ag}</b></span>`:koHTML(m)}</div><div class="team">${crest(m.a)}<b>${A}</b></div></div><button class="mtog${open?' on':''}" data-a="mtog" data-m="${m.id}">${saved?'✔ توقعك محفوظ · ':''}${open?'إخفاء الخيارات ▲':'فتح الخيارات ▼'}</button>${m.r?`<div class="sm" style="text-align:center;margin-top:6px">النتيجة النهائية${m.pt!=null?` · <b style="color:${m.pt>0?'var(--ok)':'var(--bad)'}">${m.pt>0?'+':''}${m.pt} نقطة</b>`:''}</div>`:''}`;
+  let h=`<div class="card m${saved?' saved':''}" id="m${m.id}"><div class="teams"><div class="team">${teamCrest(m.h,m.hc)}<b>${H}</b></div><div class="ko" data-kt="${m.kt}" data-res="${m.res?1:0}">${m.r?`<span class="sc"><b>${m.r.hg}</b><i>-</i><b>${m.r.ag}</b></span>`:koHTML(m)}</div><div class="team">${teamCrest(m.a,m.ac)}<b>${A}</b></div></div><button class="mtog${open?' on':''}" data-a="mtog" data-m="${m.id}">${saved?'✔ توقعك محفوظ · ':''}${open?'إخفاء الخيارات ▲':'فتح الخيارات ▼'}</button>${m.r?`<div class="sm" style="text-align:center;margin-top:6px">النتيجة النهائية${m.pt!=null?` · <b style="color:${m.pt>0?'var(--ok)':'var(--bad)'}">${m.pt>0?'+':''}${m.pt} نقطة</b>`:''}</div>`:''}`;
   if(!open)return h+'</div>';
   h+='<div class="mbody">';
   const boostBtn=tier==='free'?'':`<button class="bst${boosted?' on':''}" data-a="boost" data-m="${m.id}" ${saved&&!boosted?'disabled':''}>⚡ تعزيز ×2</button>`;
@@ -734,7 +737,7 @@ async function loadRound(tier){
   S.picks={};S.saved={};S.boost=null;S.tg={v:S.tg.v,saved:false};
   if(!r.round){MATCHES=[];S.roundId=null;return}
   S.roundId=r.round.id;S.roundTitle=r.round.title;LOCK_AT=r.round.lock_at*1000;
-  MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,t:fmtKO(m.kickoff),kt:m.kickoff,res:!!m.result,r:m.result||null,pt:m.pick&&m.pick.points!=null?m.pick.points:null,cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
+  MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,hc:m.home_crest||null,ac:m.away_crest||null,t:fmtKO(m.kickoff),kt:m.kickoff,res:!!m.result,r:m.result||null,pt:m.pick&&m.pick.points!=null?m.pick.points:null,cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
   r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','ex'])if(m.pick[k])q[k]=m.pick[k];S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
   if(r.total)S.tg={v:r.total.guess,saved:true};
 }
@@ -830,7 +833,7 @@ async function adminEvent(a,b){
     if(ms.some(m=>!m.h.trim()||!m.a.trim()||!m.k))return toast('كمّل اسم الفريقين ووقت المباراة، أو احذف المباراة الناقصة');
     if(!AD.lock)AD.lock=AD.fx.mode==='replay'?dtv(Date.now()/1000+7200):dtv(Math.min(...ms.map(m=>ts(m.k)))-1800);
     if(ts(AD.lock)<=Date.now()/1000)return toast('وقت إقفال التوقعات لازم يكون بالمستقبل');
-    const r=await API.call('/api/admin/round',{tier:AD.tier,title:AD.title||'جولة',lock_at:ts(AD.lock),matches:ms.map(m=>({home:m.h.trim(),away:m.a.trim(),kickoff:ts(m.k),cor_line:+m.cor||9.5,car_line:+m.car||4.5,str_home:+m.sh||80,str_away:+m.sa||80,ext_id:m.ext||null}))});
+    const r=await API.call('/api/admin/round',{tier:AD.tier,title:AD.title||'جولة',lock_at:ts(AD.lock),matches:ms.map(m=>({home:m.h.trim(),away:m.a.trim(),kickoff:ts(m.k),cor_line:+m.cor||9.5,car_line:+m.car||4.5,str_home:+m.sh||80,str_away:+m.sa||80,ext_id:m.ext||null,home_crest:m.hc||null,away_crest:m.ac||null}))});
     if(!r.ok)return toast('تعذّر النشر: '+(r.error||''));
     AD.msg='انتشرت الجولة';AD.matches=[{h:'',a:'',k:'',cor:'9.5',car:'4.5',sh:'80',sa:'80'}];AD.title='';AD.lock='';
   }
@@ -851,7 +854,7 @@ async function adminEvent(a,b){
 }
 function adAddSelected(){const ch=AD.fx.list.filter(m=>AD.fx.sel[m.ext_id]);if(!ch.length)return 0;
   if(AD.matches.every(m=>!m.h.trim()&&!m.a.trim()&&!m.k))AD.matches=[];
-  ch.forEach(m=>{if(!AD.matches.some(x=>x.ext===m.ext_id))AD.matches.push({h:m.home,a:m.away,k:dtv(m.kickoff),cor:'9.5',car:'4.5',sh:'80',sa:'80',ext:m.ext_id})});
+  ch.forEach(m=>{if(!AD.matches.some(x=>x.ext===m.ext_id))AD.matches.push({h:m.home,a:m.away,hc:m.home_crest||'',ac:m.away_crest||'',k:dtv(m.kickoff),cor:'9.5',car:'4.5',sh:'80',sa:'80',ext:m.ext_id})});
   if(!AD.lock)AD.lock=AD.fx.mode==='replay'?dtv(Date.now()/1000+7200):dtv(Math.min(...AD.matches.map(m=>ts(m.k)))-1800);
   AD.fx.sel={};return ch.length}
 async function adLoadRounds(){const r=await API.call('/api/admin/rounds');if(r.ok){AD.rounds=r.rounds;AD.res={}}}
