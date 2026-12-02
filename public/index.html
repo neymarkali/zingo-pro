@@ -111,10 +111,11 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .rk .n{width:26px;text-align:center;font:800 20px/1 var(--f-logo);color:var(--mute)}
 .rk.me{background:linear-gradient(90deg,transparent,var(--amb1));border-radius:12px;padding-inline:8px}
 .mini{width:44px;height:44px;position:relative;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--bg2);isolation:isolate}
+.mini img.em,.mini svg.em{width:70%;height:70%;object-fit:contain}
 /* Profile + frames (transform/opacity only) */
 .pf{display:flex;align-items:center;gap:18px}
 .av{position:relative;width:72px;height:72px;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--bg2);isolation:isolate}
-.av svg.em{width:78%;height:78%}
+.av svg.em,.av img.em{width:78%;height:78%;object-fit:contain}
 .fr{position:absolute;inset:-7px;border-radius:50%;pointer-events:none;z-index:-1;background:conic-gradient(var(--c1),var(--c2),var(--c3),var(--c2),var(--c1));-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 6px),#000 calc(100% - 5px));mask:radial-gradient(farthest-side,transparent calc(100% - 6px),#000 calc(100% - 5px))}
 .mini .fr{inset:-4px;-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 2px));mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 2px))}
 .f-none .fr{display:none}
@@ -149,7 +150,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .egrid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
 .eo{aspect-ratio:1;border-radius:14px;background:var(--bg2);border:1px solid var(--line);display:grid;place-items:center;padding:6px;transition:transform .12s}
 .eo.on{border-color:var(--accent);box-shadow:0 0 14px var(--glow);background:var(--card2)}.eo:active{transform:scale(.92)}
-.eo svg{width:100%;height:100%}
+.eo svg,.eo img.em{width:100%;height:100%;object-fit:contain}
+.em-fb{display:grid;place-items:center;width:100%;height:100%;font:800 18px/1 'Barlow Condensed',sans-serif;color:var(--accent2)}
 /* Cinematic */
 #cine{position:fixed;inset:0;z-index:50;display:none;overflow:hidden;background:#000}
 #cine.on{display:block}
@@ -278,6 +280,7 @@ const SHAPE={
 };
 let _eid=0;
 function emblem(e,txt){
+  if(!e) return '';
   if(e && e.logo){
     const alt = (e.n||'').replace(/"/g,'');
     return `<img class="em em-logo" src="${e.logo}" alt="${alt}" loading="lazy" onerror="this.style.display='none';this.insertAdjacentHTML('afterend','<span class=\'em-fb\'>${(e.n||'?').slice(0,2)}</span>')" />`;
@@ -434,7 +437,7 @@ async function playerSheet(key){
   const achHtml=r.achievements.map(a=>`<div class="ach ${a.unlocked?'':'lk'}" style="cursor:default"><div class="ic">${ACH_ICON[a.id]||'★'}</div>${a.name}</div>`).join('');
   const html=`<div id="fsheet" class="fs-bg"><div class="fs-card" style="max-height:88vh;overflow:auto">
     <div style="display:flex;align-items:center;gap:14px">
-      <div class="av" style="width:84px;height:84px">${emblem(EMBLEMS[r.emblem])}${r.frame?zingoFrameHTML(r.frame):''}${lvlBadge(r.level)}</div>
+      <div class="av" style="width:84px;height:84px">${emblem(EMBLEMS[(typeof r.emblem==='number')?r.emblem:0])}${r.frame?zingoFrameHTML(r.frame):''}${lvlBadge(r.level)}</div>
       <div style="flex:1;min-width:0"><div class="h2" style="font-size:18px">${esc(r.name)}</div>
         <div class="sm mute">${fr?fr.n:''}</div></div>
       <span class="pill">المستوى ${r.level}</span>
@@ -488,7 +491,7 @@ const crest=(k)=>emblem({sh:'shield',c1:TM(k)[1],c2:TM(k)[2],c3:TM(k)[3]},abbr(k
 const teamCrest=(key,url)=>url?`<img class="crest" src="${esc(url)}" alt="" loading="lazy" onerror="this.outerHTML=${JSON.stringify(crest(key))}">`:crest(key);
 function frameOf(){ return S.frameSel||null }
 function lvlBadge(l){return l?`<span class="lvlb${l>=30?' max':''}">${l}</span>`:''}
-function avatarHTML(frameId,i,size,lvl){return `<div class="${size==='mini'?'mini':'av'}">${emblem(EMBLEMS[i])}${zingoFrameHTML(frameId)}${lvlBadge(lvl)}</div>`}
+function avatarHTML(frameId,i,size,lvl){return `<div class="${size==='mini'?'mini':'av'}">${emblem(EMBLEMS[(typeof i==='number')?i:0])}${zingoFrameHTML(frameId)}${lvlBadge(lvl)}</div>`}
 const owned=(f)=>!!f.earned;
 
 /* ---------- Shell ---------- */
@@ -750,7 +753,7 @@ const fmtKO=t=>new Date(t*1000).toLocaleString('en-GB',{day:'2-digit',month:'2-d
 const koHTML=m=>{const now=Date.now()/1000;return (now>=m.kt && now<m.kt+9000 && !m.res)?'<span class="live"><i></i>مباشر</span>':fmtKO(m.kt)};
 function gate(tier){if(tier==='free')return true;if(!S.paidOpen&&!S.acc.admin){toast('قريباً');return false}if(S.acc[tier])return true;toast(tier==='pro'?'مسابقة برو تحتاج اشتراك برو':'مسابقة VIP تحتاج اشتراك VIP');return false}
 function applyMe(r){if(!r||!r.ok)return;const p=r.player;S.paidOpen=!!r.paid_open;S.consent=!!r.consent_ok;S.acc={pro:r.access.pro,vip:r.access.vip,admin:r.access.admin};
-  if(p){S.name=p.name;S.emb=p.emblem;S.frameSel=p.frame||null;S.nameDays=30-r.name_locked_days}
+  if(p){S.name=p.name;S.emb=(typeof p.emblem==='number')?p.emblem:0;S.frameSel=p.frame||null;S.nameDays=30-r.name_locked_days}
   FRAMES.forEach(f=>{f.earned=(r.frames||[]).includes(f.id)||!!(r.access&&r.access.admin)});
   if(r.level){S.level=r.level.level;S.xp=r.level.xp||0;S.levelProgress=typeof r.level.progress==='number'?r.level.progress:0;}
   S.legend=r.legend||null;
