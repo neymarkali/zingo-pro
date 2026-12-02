@@ -45,6 +45,12 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .btn:active{transform:scale(.97)}.btn:disabled{filter:grayscale(.8) brightness(.55);cursor:default;box-shadow:none}
 .btn.ghost{background:var(--card);color:var(--fg);border:1px solid var(--line);box-shadow:none}
 .pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);font-size:12px;font-weight:700;color:var(--accent2)}
+.lvl-glow{animation:lvlGlow 1.8s ease-in-out infinite;border-color:var(--accent);box-shadow:0 0 12px rgba(92,208,255,.45)}
+@keyframes lvlGlow{0%,100%{box-shadow:0 0 8px rgba(92,208,255,.35);transform:scale(1)}50%{box-shadow:0 0 20px rgba(92,208,255,.85);transform:scale(1.06)}}
+.xp-wrap{margin-top:8px;display:flex;flex-direction:column;gap:4px}
+.xp-bar{height:8px;border-radius:999px;background:#1a2540;overflow:hidden;border:1px solid var(--line)}
+.xp-bar i{display:block;height:100%;background:linear-gradient(90deg,#5cd0ff,#8fe8ff);border-radius:999px;transition:width .4s ease;box-shadow:0 0 8px rgba(92,208,255,.6)}
+.xp-txt{font-size:11px;color:var(--muted)}
 /* Launcher */
 .lead{text-align:center;padding:26px 0 14px}.lead .logo{font-size:64px}
 .tier{position:relative;display:flex;align-items:center;gap:14px;width:100%;text-align:start;padding:18px 16px;border-radius:20px;overflow:hidden;border:1px solid var(--tl);background:linear-gradient(135deg,var(--t1),var(--t2));transition:transform .15s}
@@ -272,24 +278,43 @@ const SHAPE={
 };
 let _eid=0;
 function emblem(e,txt){
+  if(e && e.logo){
+    const alt = (e.n||'').replace(/"/g,'');
+    return `<img class="em em-logo" src="${e.logo}" alt="${alt}" loading="lazy" onerror="this.style.display='none';this.insertAdjacentHTML('afterend','<span class=\'em-fb\'>${(e.n||'?').slice(0,2)}</span>')" />`;
+  }
   const id='e'+(++_eid);
   return `<svg class="em" viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${e.c1}"/><stop offset="1" stop-color="${e.c2}"/></linearGradient>
   <linearGradient id="${id}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".38"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
   <path d="${SHAPE[e.sh]}" fill="url(#${id})" stroke="${e.c3}" stroke-width="3.2"/><path d="${SHAPE[e.sh]}" fill="url(#${id}s)"/>
   ${txt?`<text x="50" y="60" text-anchor="middle" font-family="Barlow Condensed,Arial" font-style="italic" font-weight="800" font-size="30" fill="${e.c3}">${txt}</text>`:`<path d="${SYM[e.sym]}" fill="${e.c3}" opacity=".95"/>`}</svg>`;
 }
-const EMBLEMS=[
- ['النسور الحمراء','shield','wing','#c1272d','#6e0f14','#ffd36a'],['أسود الشمال','shield','crown','#0b3d91','#05224f','#ffd36a'],
- ['الصقور الذهبية','round','wing','#d4af37','#7a5a0a','#1a1204'],['العاصفة','shield','bolt','#1c7ed6','#0b3a70','#ffffff'],
- ['اللهب','hex','flame','#e8590c','#7a1f00','#fff0b0'],['الفجر','round','orb','#f59f00','#7a4a00','#fff8db'],
- ['الهلال','round','moon','#0f7b6c','#054035','#eafff7'],['الماس','hex','diamond','#5cd0ff','#1b5d8a','#ffffff'],
- ['النجم البنفسجي','shield','star','#7048e8','#2b1a73','#ffe066'],['الملوك','hex','crown','#2b2f33','#050607','#d4af37'],
- ['الفهود','round','bolt','#2b8a3e','#0b3b17','#ffe066'],['العقبان','shield','wing','#3a4047','#101214','#f1f3f5'],
- ['البرق الأزرق','hex','bolt','#15aabf','#094a57','#ffffff'],['الأبطال','shield','star','#f08c00','#6b3a00','#fff3bf'],
- ['الجمر','round','flame','#c92a2a','#5c0f0f','#ffd8a8'],['الكوكب','round','orb','#1971c2','#0a2f5c','#d0ebff'],
- ['الشرارة','hex','star','#ae3ec9','#4a1559','#fff0f6'],['الدرع الأخضر','shield','diamond','#2f9e44','#0f4a1e','#d3f9d8'],
- ['الغروب','hex','moon','#e67700','#5a2d00','#fff4e6'],['الصاعقة','shield','bolt','#364fc7','#14215e','#fff3bf']
-].map(a=>({n:a[0],sh:a[1],sym:a[2],c1:a[3],c2:a[4],c3:a[5]}));
+const CLUBS=[
+ {n:'ريال مدريد',logo:'https://crests.football-data.org/86.png'},
+ {n:'برشلونة',logo:'https://crests.football-data.org/81.png'},
+ {n:'مانشستر يونايتد',logo:'https://crests.football-data.org/66.png'},
+ {n:'مانشستر سيتي',logo:'https://crests.football-data.org/65.png'},
+ {n:'ليفربول',logo:'https://crests.football-data.org/64.png'},
+ {n:'تشيلسي',logo:'https://crests.football-data.org/61.png'},
+ {n:'آرسنال',logo:'https://crests.football-data.org/57.png'},
+ {n:'توتنهام',logo:'https://crests.football-data.org/73.png'},
+ {n:'أتلتيكو مدريد',logo:'https://crests.football-data.org/78.png'},
+ {n:'إنتر ميلان',logo:'https://crests.football-data.org/108.png'},
+ {n:'يوفنتوس',logo:'https://crests.football-data.org/109.png'},
+ {n:'نابولي',logo:'https://crests.football-data.org/113.png'},
+ {n:'إيه سي ميلان',logo:'https://crests.football-data.org/98.png'},
+ {n:'أتالانتا',logo:'https://crests.football-data.org/102.png'},
+ {n:'لاتسيو',logo:'https://crests.football-data.org/110.png'},
+ {n:'بايرن ميونخ',logo:'https://crests.football-data.org/5.png'},
+ {n:'بوروسيا دورتموند',logo:'https://crests.football-data.org/4.png'},
+ {n:'باير ليفركوزن',logo:'https://crests.football-data.org/3.png'},
+ {n:'آر بي لايبزيغ',logo:'https://crests.football-data.org/721.png'},
+ {n:'باريس سان جيرمان',logo:'https://crests.football-data.org/524.png'},
+ {n:'أياكس',logo:'https://crests.football-data.org/678.png'},
+ {n:'بنفيكا',logo:'https://crests.football-data.org/1903.png'},
+ {n:'بورتو',logo:'https://crests.football-data.org/503.png'},
+ {n:'آيندهوفن',logo:'https://crests.football-data.org/674.png'}
+];
+const EMBLEMS=CLUBS.map(c=>({n:c.n,logo:c.logo}));
 
 /* ---------- Mock round (replace with /api/round when wired) ---------- */
 const T={BAR:['برشلونة','#a50044','#1b2f6b','#edbb00',86],RMA:['ريال مدريد','#e8e8e8','#8d97a8','#1b2f6b',88],INT:['إنتر','#0b4a9e','#050f2c','#e8e8e8',85],MIL:['ميلان','#c1121f','#1a1a1a','#ffffff',80],
@@ -365,7 +390,7 @@ const ACH=[
 ].map(a=>({id:a[0],i:a[1],n:a[2],got:!!a[3],r:a[4],p:a[5]}));
 const RANK=[['سلطان',48,0,'gold'],['نجم الليل',44,1,'silver'],['أبو فهد',41,2,'bronze'],['كابتن ليث',39,3,'none'],['الصقر',36,4,'none'],['ملك التوقع',33,5,'none'],['أنت',31,6,'me'],['رعد',29,7,'none'],['زعيم',27,8,'none'],['بدر',25,9,'none']]
  .map((r,i)=>({n:r[0],p:r[1],e:r[2],f:r[3],rk:i+1}));
-const S={tier:'menu',tab:'play',emb:7,frameSel:null,boost:null,tg:{v:12,saved:false},nameDays:30,name:'كابتن ليث', legend:{first:.33,points:.2},picks:{},saved:{}};
+const S={tier:'menu',tab:'play',emb:7,frameSel:null,boost:null,tg:{v:12,saved:false},nameDays:30,name:'كابتن ليث', legend:{first:.33,points:.2},picks:{},saved:{},level:1,levelProgress:0,xp:0};
 const planOf=()=>S.tier==='free'?0:S.tier==='pro'?1:2;
 // Top frames show their steps: a segment unlocks at each listed level, the frame completes at the last one.
 const FRAME_STEPS={carbon:[1,2,4,5],ruby:[3,5,8,10],rope:[4,8,11,15],emerald:[6,13,19,25],halo:[8,15,23,30]};
@@ -604,12 +629,13 @@ function profileHTML(){
     :`<div class="sec">إطارات مجانية</div><div class="fgrid">${frameGrid('free')}</div><div class="sec">إطارات البرو</div><div class="fgrid">${frameGrid('pro')}</div><div class="sec">إطارات VIP</div><div class="fgrid">${frameGrid('vip')}</div>`);
   const ach=ACH.map(a=>`<div class="ach ${a.r==='leg'?'leg':a.r}${a.got?'':' lk'}" data-a="ach" data-v="${a.id||''}"><div class="ic">${a.i}</div>${a.n}${a.got?'':`<div class="pb"><i style="width:${Math.round((a.p||0)*100)}%"></i></div>`}</div>`).join('');
   const emb=EMBLEMS.map((e,i)=>`<button class="eo${i===S.emb?' on':''}" data-a="emb" data-v="${i}" aria-label="${e.n}">${emblem(e)}</button>`).join('');
-  return `<div class="stack"><div class="card stack"><div class="pf">${avatarHTML(fr,S.emb,'',S.level)}<div class="grow"><div class="h2"><span class="${S.acc&&S.acc.admin?'adm-name':''}">${esc(S.name)}</span> <span class="pill">المستوى ${S.level||1}</span></div>
+  return `<div class="stack"><div class="card stack"><div class="pf">${avatarHTML(fr,S.emb,'',S.level)}<div class="grow"><div class="h2"><span class="${S.acc&&S.acc.admin?'adm-name':''}">${esc(S.name)}</span> <span class="pill lvl-glow">المستوى ${S.level||1}</span></div>
+   <div class="xp-wrap"><div class="xp-bar"><i style="width:${Math.round((S.levelProgress||0)*100)}%"></i></div><div class="xp-txt">${Math.round((S.levelProgress||0)*100)}% · ${S.xp||0} XP</div></div>
    <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px"><span class="bdg vip">◆ VIP</span><span class="bdg pro">★ PRO</span><span class="bdg">${MEDALS[3].replace('class="medal"','style="width:16px;height:16px"')} المركز الثالث</span></div></div></div>
    <button class="btn ghost" data-a="name">تغيير الاسم · متاح بعد ${lock} يوماً</button></div>
    <div class="card"><div class="h2">إطاراتي</div><p class="sm mute" style="margin:2px 0 0">الإطارات تنفتح بالإنجازات بعد الاشتراك، وتبقى معك للأبد.</p>${frames}</div>
    <div class="card"><div class="h2">الإنجازات</div><div class="grid" style="margin-top:12px">${ach}</div></div>
-   <div class="card"><div class="h2">الصورة الرمزية</div><p class="sm mute" style="margin:2px 0 12px">20 شعاراً أصلياً. اختر ما يعبّر عن تشجيعك.</p><div class="egrid">${emb}</div></div></div>`;
+   <div class="card"><div class="h2">الصورة الرمزية</div><p class="sm mute" style="margin:2px 0 12px">24 شعار نادي عالمي. اختر ما يعبّر عن تشجيعك.</p><div class="egrid">${emb}</div></div></div>`;
 }
 const FORBID=/(زين?[غج]و|زنغو|ز[يى]نغو|z\s*[i1]\s*n\s*g\s*o)/i,TAKEN=['سلطان','نجم الليل','زعيم','رعد'];
 function nameSheet(){
@@ -726,7 +752,7 @@ function gate(tier){if(tier==='free')return true;if(!S.paidOpen&&!S.acc.admin){t
 function applyMe(r){if(!r||!r.ok)return;const p=r.player;S.paidOpen=!!r.paid_open;S.consent=!!r.consent_ok;S.acc={pro:r.access.pro,vip:r.access.vip,admin:r.access.admin};
   if(p){S.name=p.name;S.emb=p.emblem;S.frameSel=p.frame||null;S.nameDays=30-r.name_locked_days}
   FRAMES.forEach(f=>{f.earned=(r.frames||[]).includes(f.id)||!!(r.access&&r.access.admin)});
-  if(r.level)S.level=r.level.level;
+  if(r.level){S.level=r.level.level;S.xp=r.level.xp||0;S.levelProgress=typeof r.level.progress==='number'?r.level.progress:0;}
   S.legend=r.legend||null;
   if(r.achievements&&r.achievements.length){ACH.length=0;ACH.push(...r.achievements.map(a=>({id:a.id,i:ACH_ICON[a.id]||'★',n:a.name,got:a.unlocked,r:'',p:a.progress})))}
   return p}

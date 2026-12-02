@@ -195,7 +195,7 @@
     const c = fn.s && fn.s.challenge;
     if (!c || !c.id) return;
     const r = await api('/api/challenge/state?id=' + c.id);
-    if (r && r.ok) { sync(r); if (S.tab === 'challenge') render(); }
+    if (r && r.ok) { const before = JSON.stringify(fn.s); sync(r); if (S.tab === 'challenge' && JSON.stringify(fn.s) !== before) render(); }
   }
   async function enter() {
     fn.err = '';
@@ -339,7 +339,7 @@
           <div class="ch-match"><span>${esc(c.match.home)}</span><span class="mute sm">×</span><span>${esc(c.match.away)}</span></div>
           <div class="sm mute">ابعث هالكود لصديقك، ويدخل قبل بداية المباراة</div>
           <div class="ch-code">${esc(c.code)}</div>
-          <div class="row"><button class="btn ghost grow" data-a="chcopy" data-v="${esc(link)}">نسخ الرابط</button><button class="btn grow" data-a="chinvite" data-v="${esc(link)}">إرسال الدعوة</button></div>
+          <div class="sm mute">أرسل هذا الكود لصديقك (أو أدخله في «الانضمام»). صديقك يدخل الكود ويشارك معك.</div>
           <div class="sm mute">${isDemo() ? 'بالمعاينة: اضغط «تجربة كصديق» لتشوف الاختيار.' : 'التحدي بينلغى إذا ما دخل قبل صافرة البداية.'}</div>
           ${isDemo() ? '<button class="btn ghost" data-a="chjoin">تجربة كصديق</button>' : ''}
           <button class="btn ghost" data-a="chcancel" style="color:var(--bad)">إلغاء التحدي</button>

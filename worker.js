@@ -7,7 +7,7 @@ const POINTS = { wdl: 2, btts: 1, cor: 1, car: 1, ex: 5 };
 const TOTAL_POINTS = [3, 2, 1]; // exact, off by 1, off by 2
 const NAME_COOLDOWN_DAYS = 30;
 const TIERS = ["free", "pro", "vip"];
-const EMBLEM_COUNT = 20;
+const EMBLEM_COUNT = 24;
 const FRAMES = ["admin_crown", "free_blue", "free_dots", "free_green", "free_aurora", "bronze", "silver", "gold", "carbon", "ruby", "rope", "crystal", "crown", "star", "emerald", "halo", "kasi"];
 
 // ---------- rules (mirrors zingo-rules.mjs) ----------
