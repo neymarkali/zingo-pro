@@ -56,9 +56,96 @@
   `;
   document.head.appendChild(style);
 
+  /* Arena skin: reads as a game, not as a bot panel. Kept separate so the
+     original layout rules stay untouched for older cached markup. */
+  const arena = document.createElement('style');
+  arena.textContent = `
+  .ch-page{display:flex;flex-direction:column;gap:12px;position:relative}
+  .ch-kicker{font:800 11px/1 'Barlow Condensed',sans-serif;letter-spacing:.22em;direction:ltr;color:#6ff0b8;text-transform:uppercase}
+  .ch-hero{padding:22px 16px 18px;border-radius:24px;text-align:center;position:relative;overflow:hidden;
+    border:1px solid rgba(70,227,154,.34);background:radial-gradient(120% 90% at 50% -20%,rgba(70,227,154,.30),transparent 62%),radial-gradient(90% 60% at 90% 110%,rgba(140,198,255,.16),transparent 60%),linear-gradient(160deg,#0a2a22,#071424 72%);
+    box-shadow:0 22px 44px -28px #000,inset 0 1px 0 rgba(255,255,255,.14)}
+  .ch-hero:before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.30;background-image:linear-gradient(rgba(255,255,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.07) 1px,transparent 1px);background-size:26px 26px;mask-image:radial-gradient(circle at 50% 0%,#000,transparent 72%)}
+  .ch-title{font:900 32px/1.05 Cairo,sans-serif;letter-spacing:-.02em;margin:7px 0 4px;background:linear-gradient(180deg,#fff,#b9ffe0 60%,#46e39a);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 14px rgba(70,227,154,.35))}
+  .ch-sub{font-size:12.5px;line-height:1.65;color:#a9c6c2;max-width:290px;margin:0 auto}
+  .ch-chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:12px;position:relative;z-index:1}
+  .ch-chips span{font-size:10.5px;font-weight:800;padding:5px 9px;border-radius:999px;background:rgba(4,20,16,.56);border:1px solid rgba(70,227,154,.26);color:#cffbe7}
+  .ch-cta{box-shadow:0 12px 30px -12px rgba(70,227,154,.75),inset 0 1px 0 rgba(255,255,255,.4)}
+  .ch-card{padding:12px;border-radius:18px;border:1px solid rgba(70,227,154,.20);background:linear-gradient(180deg,rgba(14,38,34,.92),rgba(7,20,32,.92));box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+  .ch-join{display:flex;gap:8px;align-items:center}
+  .ch-join input{flex:1;min-width:0;text-align:center;direction:ltr;text-transform:uppercase;letter-spacing:.18em;font:800 18px/1 'Barlow Condensed',sans-serif;padding:12px;border-radius:13px;background:#061512;border:1px solid rgba(70,227,154,.32);color:#cffbe7}
+  .ch-join input::placeholder{letter-spacing:.1em;color:#4f7a6c}
+  .ch-invite{font-size:11px;color:#7fa89a;margin:0}
+  .ch-listrow{display:flex;align-items:center;gap:10px;width:100%;text-align:start;padding:10px 4px;border-bottom:1px solid rgba(255,255,255,.07)}
+  .ch-listrow:last-child{border-bottom:0}
+  .ch-listrow .pill{background:rgba(70,227,154,.10);border-color:rgba(70,227,154,.26)}
+  .ch-foot{text-align:center;font-size:10.5px;color:#739a8e;line-height:1.7}
+  .ch-top{display:flex;align-items:center;gap:10px;padding:2px 0}
+  .ch-top .ch-title2{font:900 22px/1.1 Cairo,sans-serif}
+  .ch-top .ch-kicker{font-size:10px}
+  .ch-arena{padding:12px;border-radius:22px;position:relative;overflow:hidden;border:1px solid rgba(70,227,154,.30);background:linear-gradient(165deg,#0a2a22,#071424 70%);box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 18px 36px -28px #000}
+  .ch-arena:before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle at 50% 0%,rgba(70,227,154,.20),transparent 55%)}
+  .ch-arena-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;position:relative;z-index:1}
+  .ch-live{display:inline-flex;align-items:center;gap:5px;font:800 9.5px/1 'Barlow Condensed',sans-serif;letter-spacing:.18em;color:#ffdf8a}
+  .ch-live i{width:6px;height:6px;border-radius:50%;background:#ff5d5d;box-shadow:0 0 8px #ff5d5d;animation:pulse 1s infinite}
+  .ch-versus{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin:12px 0 10px;position:relative;z-index:1}
+  .ch-side{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0}
+  .ch-side b{font-size:12.5px;font-weight:900;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ch-side span{font-size:9px;color:#7fa89a;font-weight:700;letter-spacing:.12em}
+  .ch-crest{width:44px;height:44px;object-fit:contain;filter:drop-shadow(0 4px 8px rgba(0,0,0,.55))}
+  .ch-crest-fb{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(160deg,#123d31,#071a28);border:1px solid rgba(70,227,154,.30);font:900 13px/1 'Barlow Condensed',sans-serif;color:#cffbe7}
+  .ch-vsbadge{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font:800 13px/1 'Barlow Condensed',sans-serif;letter-spacing:.04em;color:#04140f;background:linear-gradient(160deg,#c9ffe8,#46e39a 55%,#159a67);box-shadow:0 0 22px rgba(70,227,154,.55),inset 0 1px 0 #fff;transform:rotate(-6deg)}
+  .ch-meter{height:7px;border-radius:6px;background:rgba(0,0,0,.45);overflow:hidden;border:1px solid rgba(255,255,255,.08)}
+  .ch-meter i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#159a67,#46e39a,#c9ffe8);box-shadow:0 0 12px rgba(70,227,154,.6);transition:width .35s}
+  .ch-statline{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:10.5px;color:#8fb5a8;position:relative;z-index:1}
+  .ch-statline b{color:#d9fff0}
+  .ch-turn{margin-top:10px;padding:9px 11px;border-radius:12px;background:rgba(70,227,154,.10);border:1px solid rgba(70,227,154,.24);font-size:12px;font-weight:800;color:#d9fff0;position:relative;z-index:1}
+  .ch-timer{min-width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font:900 16px/1 'Barlow Condensed',sans-serif;color:#04140f;background:conic-gradient(#46e39a var(--p,100%),rgba(70,227,154,.16) 0);border:2px solid rgba(70,227,154,.7);position:relative}
+  .ch-timer:before{content:"";position:absolute;inset:3px;border-radius:50%;background:#071a18}
+  .ch-timer span{position:relative;z-index:1;color:#d9fff0}
+  .ch-timer.hot{background:conic-gradient(#ff6b6b var(--p,100%),rgba(255,107,107,.15) 0);border-color:#ff6b6b}
+  .ch-timer.hot span{color:#ffd2d2}
+  .ch-ticket{position:relative;margin:14px 0;padding:16px 14px;border-radius:16px;border:1.5px dashed rgba(70,227,154,.55);background:rgba(3,16,12,.55);overflow:hidden}
+  .ch-ticket:before,.ch-ticket:after{content:"";position:absolute;top:50%;width:16px;height:16px;border-radius:50%;background:var(--bg,#050a18);transform:translateY(-50%)}
+  .ch-ticket:before{left:-9px}.ch-ticket:after{right:-9px}
+  .ch-ticket small{display:block;font-size:9.5px;letter-spacing:.18em;color:#7fa89a;font-weight:800;margin-bottom:6px}
+  .ch-code{font:900 40px/1 'Barlow Condensed',sans-serif;letter-spacing:.22em;direction:ltr;color:#c9ffe8;text-shadow:0 0 22px rgba(70,227,154,.55);padding-inline-start:.22em}
+  .ch-ticket p{margin:7px 0 0;font-size:10.5px;color:#86ad9f;line-height:1.6}
+  .ch-steps{display:grid;gap:7px;text-align:start;margin-top:12px}
+  .ch-step{display:flex;gap:9px;align-items:flex-start;padding:8px 9px;border-radius:11px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.06)}
+  .ch-step b{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;background:rgba(70,227,154,.16);border:1px solid rgba(70,227,154,.36);color:#c9ffe8;font-size:10px}
+  .ch-step span{font-size:10.5px;line-height:1.55;color:#a9c6c2}
+  .ch-match-card{display:block;text-align:start;padding:12px;border-radius:18px;border:1px solid rgba(70,227,154,.20);background:linear-gradient(160deg,rgba(14,38,34,.92),rgba(7,20,32,.92));transition:transform .15s,border-color .2s}
+  .ch-match-card:active{transform:scale(.985);border-color:rgba(70,227,154,.55)}
+  .ch-match-row{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px}
+  .ch-match-row .ch-side b{font-size:11px}
+  .ch-match-row .ch-crest,.ch-match-row .ch-crest-fb{width:34px;height:34px}
+  .ch-match-row .ch-vsbadge{width:32px;height:32px;font-size:10px}
+  .ch-match-meta{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px;margin-top:9px}
+  .ch-match-meta .pill{font-size:10px;padding:3px 8px;background:rgba(70,227,154,.08);border-color:rgba(70,227,154,.22)}
+  .ch-empty{padding:24px 12px;text-align:center;border-radius:18px;border:1px dashed rgba(70,227,154,.28);background:rgba(4,18,14,.4)}
+  .ch-note-card{padding:10px 12px;border-radius:13px;border:1px solid rgba(255,216,107,.20);background:rgba(255,216,107,.06);font-size:10.5px;line-height:1.7;color:#d8c99a}
+  .ch-score{display:flex;align-items:center;justify-content:center;gap:16px;font:900 46px/1 'Barlow Condensed',sans-serif}
+  .ch-score span{font-size:22px;color:#5e8377}
+  .ch-score .win{color:#6ff0b8;text-shadow:0 0 18px rgba(70,227,154,.5)}
+  .ch-result-banner{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-size:11px;font-weight:900;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.06)}
+  .ch-pitch-head{display:flex;align-items:center;gap:7px;margin-bottom:7px}
+  .ch-pitch-head img{width:22px;height:22px;object-fit:contain}
+  .ch-pitch-head b{font-size:12px}
+  .pt{border-radius:18px;border:1px solid rgba(70,227,154,.20);background:linear-gradient(180deg,#0a3024,#061a16)}
+  .pt-t{background:rgba(3,16,12,.55)}
+  .pt-f{background-image:radial-gradient(circle at 50% 50%,rgba(202,255,232,.10) 0 1px,transparent 1px);background-size:24px 24px}
+  .pl{background:rgba(5,24,20,.82);border-color:rgba(202,255,232,.16)}
+  .pl.pick{border-color:#6ff0b8;box-shadow:0 0 0 2px rgba(70,227,154,.25),0 0 18px rgba(70,227,154,.35)}
+  .pl.mine{background:linear-gradient(180deg,rgba(70,227,154,.34),rgba(10,60,44,.60));border-color:#46e39a}
+  .ch-side-tag{font-size:9px;letter-spacing:.14em;color:#6ff0b8;font-weight:800}
+  @media (max-width:360px){.ch-title{font-size:27px}.ch-code{font-size:34px}.ch-crest,.ch-crest-fb{width:38px;height:38px}}
+  `;
+  document.head.appendChild(arena);
+
   const fn = (window.CHAL = {
     view: 'list', s: null, list: [], opts: null, err: '', busy: false, code: '',
-    show: 'me', left: null, leftAt: 0, pending: '', demo: null, provider: false, provErr: null,
+    show: 'me', left: null, leftAt: 0, pollAt: 0, pending: '', demo: null, provider: false, provErr: null,
   });
 
   const isDemo = () => !window.API || !API.on;
@@ -185,17 +272,34 @@
   /* ---------------- data helpers ---------------- */
   function sync(st) {
     fn.s = st;
+    fn.pollAt = Date.now();
     const c = st && st.challenge;
     if (c && c.status === 'drafting') {
       fn.left = c.seconds_left;
       fn.leftAt = Date.now();
     } else fn.left = null;
   }
+  // Polling must ignore volatile clocks/seconds; otherwise the whole screen is
+  // rebuilt every second and appears to shake under the player's finger.
+  function stateSig(st) {
+    const c = st && st.challenge;
+    if (!c) return '';
+    return JSON.stringify({
+      id: c.id, status: c.status, turn: c.turn, can: c.can_pick, next: c.next_position,
+      me: c.me && [c.me.count, c.me.locked, c.me.captain],
+      opp: c.opp && [c.opp.count, c.opp.captain], opp_name: c.opp_name,
+      result: c.result, captain: c.captain_pick, ready: c.ready_for_captain,
+    });
+  }
   async function refresh() {
     const c = fn.s && fn.s.challenge;
     if (!c || !c.id) return;
     const r = await api('/api/challenge/state?id=' + c.id);
-    if (r && r.ok) { const before = JSON.stringify(fn.s); sync(r); if (S.tab === 'challenge' && JSON.stringify(fn.s) !== before) render(); }
+    if (r && r.ok) {
+      const before = stateSig(fn.s);
+      sync(r);
+      if (S.tab === 'challenge' && fn.view === 'room' && stateSig(fn.s) !== before) render();
+    }
   }
   async function enter() {
     fn.err = '';
@@ -246,39 +350,49 @@
       const tag = x.status === 'settled'
         ? (x.winner === 'draw' ? 'تعادل' : x.winner === x.side ? 'فزت' : 'خسرت') + ' · ' + x.mine + ' - ' + x.opp
         : x.status === 'waiting' ? 'بانتظار الصديق' : x.status === 'cancelled' ? 'ملغى' : x.status === 'locked' ? 'بانتظار التقييمات' : 'جاري الاختيار';
-      return `<button class="ch-row" style="width:100%;text-align:start" data-a="chopen" data-v="${x.id}">
+      return `<button class="ch-listrow" data-a="chopen" data-v="${x.id}">
         <span class="grow"><b>${esc(x.opp_name || 'بانتظار صديق')}</b><div class="sm mute">${esc(tag)}</div></span>
         <span class="pill">${x.status === 'settled' ? (x.winner === 'draw' ? '=' : x.winner === x.side ? '🏆' : '•') : '›'}</span></button>`;
     }).join('');
-    return `<div class="stack">
-      <div class="ch-hero"><div class="h2">تحدي الصديق</div><div class="mute sm" style="margin-top:4px">لاعبان، مباراة واحدة، ١١ لاعب لكل واحد. الأعلى نقاطاً يفوز.</div></div>
-      <button class="btn" data-a="chnew">تحدي جديد</button>
-      ${fn.err ? `<div class="card sm" style="color:var(--bad)">${esc(fn.err)}</div>` : ''}
-      <div class="card stack"><b>عندك كود دعوة؟</b>
-        <div class="row"><input class="tx grow" id="chcode" maxlength="6" placeholder="مثلاً ZNG4K2" autocomplete="off" value="${esc(fn.code || '')}" style="text-transform:uppercase;letter-spacing:.12em;direction:ltr;text-align:center"><button class="btn" style="width:auto;padding:12px 16px" data-a="chjoin">انضمام</button></div>
-        <div class="sm mute" style="margin:0">الكود بيوصلك من صديقك بعد ما ينشئ التحدي.</div>
+    return `<div class="ch-page">
+      <div class="ch-hero">
+        <div class="ch-kicker">ZINGO ARENA · 1v1</div>
+        <div class="ch-title">تحدي الصديق</div>
+        <div class="ch-sub">مباراة واحدة، ١١ اختيار لكل لاعب. ابنِ تشكيلتك وسجّل أعلى نقاط.</div>
+        <div class="ch-chips"><span>⚽ مباراة</span><span>🎯 ١١ لاعب</span><span>👑 كابتن ×٢</span></div>
       </div>
-      ${fn.list.length ? `<div class="card"><div class="h2" style="font-size:16px;margin-bottom:6px">تحدياتي</div>${rows}</div>` : ''}
-      <div class="card sm mute">التحدي مجاني، وما بينحسب بالترتيب الأسبوعي ولا بيعطي XP.</div>
-      ${fn.provErr ? `<div class="card sm" style="color:var(--bad)">${esc(errMsg(fn.provErr))}</div>` : ''}
+      <button class="btn ch-cta" data-a="chnew">⚡ ابدأ تحدي جديد</button>
+      ${fn.err ? `<div class="ch-card sm" style="color:#ff9a9a">${esc(fn.err)}</div>` : ''}
+      <div class="ch-card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px"><b>عندك كود دعوة؟</b><span class="ch-kicker">JOIN ROOM</span></div>
+        <div class="ch-join">
+          <input id="chcode" maxlength="6" placeholder="ZNG4K2" autocomplete="off" value="${esc(fn.code || '')}">
+          <button class="btn" style="width:auto;padding:12px 16px" data-a="chjoin">انضمام</button>
+        </div>
+        <p class="ch-invite" style="margin-top:8px">اكتب الكود اللي وصلك من صديقك قبل ما تبلّش المباراة.</p>
+      </div>
+      ${fn.list.length ? `<div class="ch-card"><div class="row" style="justify-content:space-between;margin-bottom:4px"><b>تحدياتي</b><span class="ch-kicker">${fn.list.length} ROOMS</span></div>${rows}</div>` : ''}
+      <div class="ch-foot">التحدي مجاني · ما بينحسب بالترتيب الأسبوعي وما بيعطي XP</div>
+      ${fn.provErr ? `<div class="ch-card sm" style="color:#ff9a9a">${esc(errMsg(fn.provErr))}</div>` : ''}
     </div>`;
   }
 
   function matchHTML() {
     const ms = fn.opts || [];
-    return `<div class="stack">
-      <div class="row"><button class="ibtn" data-a="chback">‹</button><div class="h2 grow">اختر المباراة</div></div>
-      <div class="card stack"><div class="sm mute" style="margin:0">بتلعب على التشكيلة المتوقعة، وإذا نزلت الرسمية قبل بداية المباراة بساعة بتتحدّث تلقائياً. إذا ما قدرنا نجهز أي تشكيلة ينلغى التحدي.</div></div>
-      ${ms.length ? ms.map((m) => `<button class="card" style="text-align:start" data-a="chmatch" data-v="${m.id}" data-src="${esc(m.src || 'match')}">
-          <div class="ch-match">
-            <span class="row" style="gap:6px">${m.home_logo ? `<img class="tlogo" src="${esc(m.home_logo)}" alt="" loading="lazy">` : ''}${esc(m.home)}</span>
-            <span class="mute sm">×</span>
-            <span class="row" style="gap:6px">${esc(m.away)}${m.away_logo ? `<img class="tlogo" src="${esc(m.away_logo)}" alt="" loading="lazy">` : ''}</span>
+    const side = (name, logo) => `<div class="ch-side">${logo ? `<img class="ch-crest" src="${esc(logo)}" alt="" loading="lazy" onerror="this.style.display='none'">` : `<span class="ch-crest-fb">${esc(String(name || '').slice(0, 2))}</span>`}<b>${esc(name)}</b></div>`;
+    return `<div class="ch-page">
+      <div class="ch-top"><button class="ibtn" data-a="chback">‹</button><div class="grow"><div class="ch-kicker">CHOOSE ARENA</div><div class="ch-title2">اختر المباراة</div></div></div>
+      <div class="ch-note-card">التشكيلة متوقعة، وإذا نزلت الرسمية قبل بداية المباراة بساعة بتتحدّث تلقائياً. إذا ما قدرنا نجهز تشكيلة ينلغى التحدي.</div>
+      ${ms.length ? ms.map((m) => `<button class="ch-match-card" data-a="chmatch" data-v="${m.id}" data-src="${esc(m.src || 'match')}">
+          <div class="ch-match-row">
+            ${side(m.home, m.home_logo)}
+            <div class="ch-vsbadge">VS</div>
+            ${side(m.away, m.away_logo)}
           </div>
-          <div class="row" style="justify-content:center;margin-top:6px"><span class="pill">${new Date(m.kickoff * 1000).toLocaleString('ar', { dateStyle: 'short', timeStyle: 'short' })}</span>
-          ${m.round ? `<span class="ch-note">${esc(m.round)}</span>` : ''}
-          ${m.lineups_ready ? '<span class="pill">التشكيلة جاهزة</span>' : '<span class="sm mute">التشكيلة متوقعة</span>'}</div>
-        </button>`).join('') : `<div class="card" style="text-align:center"><div class="h2" style="font-size:16px">ما في مباريات مفتوحة</div><div class="sm mute">${fn.provider ? 'ما وصلت مباريات جديدة من المزوّد. جرّب بعد شوي.' : 'لما تنزل جولة جديدة بتقدر تفتح تحدي.'}</div></div>`}
+          <div class="ch-match-meta"><span class="pill">${new Date(m.kickoff * 1000).toLocaleString('ar', { dateStyle: 'short', timeStyle: 'short' })}</span>
+          ${m.round ? `<span class="ch-kicker" style="font-size:9px;color:#8fb5a8">${esc(m.round)}</span>` : ''}
+          ${m.lineups_ready ? '<span class="pill">التشكيلة جاهزة</span>' : '<span class="pill">تشكيلة متوقعة</span>'}</div>
+        </button>`).join('') : `<div class="ch-empty"><div class="h2" style="font-size:18px">ما في مباريات مفتوحة</div><div class="sm mute" style="margin-top:6px">${fn.provider ? 'ما وصلت مباريات جديدة من المزوّد. جرّب بعد شوي.' : 'لما تنزل جولة جديدة بتقدر تفتح تحدي.'}</div></div>`}
     </div>`;
   }
 
@@ -306,7 +420,14 @@
       }).join('')}</div>`;
     }).join('');
     const logo = side === 'home' ? m.home_logo : m.away_logo;
-    return `<div class="pt"><div class="pt-t"><span style="width:22px;height:22px;display:block">${logo ? `<img class="tlogo" src="${esc(logo)}" alt="">` : crest(teamName)}</span><b>${esc(teamName)}</b><span class="grow"></span><span class="pill">٤-٣-٣</span></div><div class="pt-f">${rows || '<div class="sm mute" style="text-align:center;padding:18px 0">التشكيلة لسا ما نزلت</div>'}</div></div>`;
+    return `<div class="pt">
+      <div class="pt-t">
+        <span class="ch-side-tag">${side === 'home' ? 'HOME' : 'AWAY'}</span>
+        <span class="ch-pitch-head" style="margin:0">${logo ? `<img src="${esc(logo)}" alt="" onerror="this.style.display='none'">` : ''}<b>${esc(teamName)}</b></span>
+        <span class="grow"></span><span class="pill">٤-٣-٣</span>
+      </div>
+      <div class="pt-f">${rows || '<div class="sm mute" style="text-align:center;padding:18px 0">التشكيلة لسا ما نزلت</div>'}</div>
+    </div>`;
   }
 
   function squadSection(c, st) {
@@ -314,8 +435,9 @@
     const locked = c.me.locked;
     const picks = c.me.picks;
     const cap = c.me.captain;
-    return `<div class="card stack">
-      <div><b>${locked ? 'تشكيلتك مقفلة' : 'اختر الكابتن'}</b><div class="sm mute" style="margin-top:2px">نقاط الكابتن ×${CAPTAIN_MULT}. بعد «ابدأ» ما في تعديل.</div></div>
+    return `<div class="ch-card">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px"><b>${locked ? 'تشكيلتك مقفلة' : 'اختر الكابتن'}</b><span class="ch-kicker">${locked ? 'LOCKED' : 'CAPTAIN ×2'}</span></div>
+      <div class="sm mute" style="margin-bottom:8px">نقاط الكابتن ×${CAPTAIN_MULT}. بعد «ابدأ» ما في تعديل.</div>
       <div class="ch-tags">${picks.map((p) => `<button class="ch-tag ${cap === p.player_id ? 'on' : ''}" ${locked ? 'disabled' : `data-a="chcap" data-v="${p.player_id}"`}>${cap === p.player_id ? '⭐ ' : ''}${esc(short(p.name))}</button>`).join('')}</div>
       ${locked ? '' : `<button class="btn" data-a="chlock" ${cap ? '' : 'disabled'}>${cap ? 'ابدأ · قفل التشكيلة' : 'اختر الكابتن أولاً'}</button>`}
     </div>`;
@@ -327,25 +449,35 @@
       fn.left = Math.max(0, PICK_SECONDS - (Date.now() - fn.demo.startedAt) / 1000);
       fn.leftAt = Date.now();
     }
+    const sideCard = (name, logo, tag) => `<div class="ch-side"><span class="ch-side-tag">${tag}</span>${logo ? `<img class="ch-crest" src="${esc(logo)}" alt="" onerror="this.style.display='none'">` : `<span class="ch-crest-fb">${esc(String(name || '').slice(0, 2))}</span>`}<b>${esc(name || '')}</b></div>`;
+    const arenaTop = (tag) => `<div class="ch-arena-bar"><span class="ch-live"><i></i>${tag}</span><span class="ch-kicker" style="font-size:9px;color:#8fb5a8">${esc(c.match.round || 'ZINGO 1v1')}</span></div>`;
+
     if (c.status === 'cancelled') {
-      return `<div class="stack"><div class="row"><button class="ibtn" data-a="chback">‹</button><div class="h2 grow">التحدي</div></div>
-        <div class="card stack" style="text-align:center"><div class="h2" style="font-size:18px">انلغى التحدي</div><div class="ch-cancel">${esc(cancelText(c.cancel_reason))}</div>
-        <button class="btn" data-a="chback">رجوع</button></div></div>`;
+      return `<div class="ch-page">
+        <div class="ch-top"><button class="ibtn" data-a="chback">‹</button><div class="grow"><div class="ch-kicker">MATCH CANCELLED</div><div class="ch-title2">التحدي</div></div></div>
+        <div class="ch-hero"><div class="ch-kicker">ROOM CLOSED</div><div class="ch-title">انلغى التحدي</div><div class="ch-sub">${esc(cancelText(c.cancel_reason))}</div>
+        <button class="btn ch-cta" data-a="chback" style="margin-top:14px">رجوع للأرينا</button></div>
+      </div>`;
     }
+
     if (c.status === 'waiting') {
-      const link = location.origin + location.pathname + '?c=' + c.code;
-      return `<div class="stack"><div class="row"><button class="ibtn" data-a="chback">‹</button><div class="h2 grow">تحدي جديد</div></div>
-        <div class="card stack" style="text-align:center">
-          <div class="ch-match"><span>${esc(c.match.home)}</span><span class="mute sm">×</span><span>${esc(c.match.away)}</span></div>
-          <div class="sm mute">ابعث هالكود لصديقك، ويدخل قبل بداية المباراة</div>
-          <div class="ch-code">${esc(c.code)}</div>
-          <div class="sm mute">أرسل هذا الكود لصديقك (أو أدخله في «الانضمام»). صديقك يدخل الكود ويشارك معك.</div>
-          <div class="sm mute">${isDemo() ? 'بالمعاينة: اضغط «تجربة كصديق» لتشوف الاختيار.' : 'التحدي بينلغى إذا ما دخل قبل صافرة البداية.'}</div>
-          ${isDemo() ? '<button class="btn ghost" data-a="chjoin">تجربة كصديق</button>' : ''}
-          <button class="btn ghost" data-a="chcancel" style="color:var(--bad)">إلغاء التحدي</button>
+      return `<div class="ch-page">
+        <div class="ch-top"><button class="ibtn" data-a="chback">‹</button><div class="grow"><div class="ch-kicker">WAITING ROOM</div><div class="ch-title2">تحدي جديد</div></div></div>
+        <div class="ch-hero">
+          <div class="ch-kicker">INVITE CODE</div>
+          <div class="ch-versus" style="margin:12px 0 4px">${sideCard(c.match.home, c.match.home_logo, 'HOME')}<div class="ch-vsbadge">VS</div>${sideCard(c.match.away, c.match.away_logo, 'AWAY')}</div>
+          <div class="ch-ticket"><small>ZINGO ROOM CODE</small><div class="ch-code">${esc(c.code)}</div><p>ابعث الكود لصديقك، وهو يدخله من «انضمام».</p></div>
+          <div class="ch-steps">
+            <div class="ch-step"><b>١</b><span>ابعث الكود لصديقك على تلغرام.</span></div>
+            <div class="ch-step"><b>٢</b><span>صديقك يفتح «التحدي» ويكتب الكود.</span></div>
+            <div class="ch-step"><b>٣</b><span>تبلّش الاختيارات فوراً — قبل صافرة البداية.</span></div>
+          </div>
+          ${isDemo() ? '<button class="btn ghost" data-a="chjoin" style="margin-top:12px">تجربة كصديق</button>' : ''}
+          <button class="btn ghost" data-a="chcancel" style="color:#ff8f8f;margin-top:8px">إلغاء التحدي</button>
         </div>
       </div>`;
     }
+
     if (c.status === 'settled') return resultHTML(c, st);
 
     const picking = c.status === 'drafting' && c.turn === c.side && c.me.count < 11;
@@ -358,19 +490,24 @@
           ? `دورك · اختار ${POS_AR[c.next_position] || ''} (${c.me.count + 1}/11)`
           : `الخصم عم يختار… (${c.opp.count}/11)`;
     const prog = Math.round((c.me.count / 11) * 100);
-    return `<div class="stack">
-      <div class="row"><button class="ibtn" data-a="chback">‹</button><div class="h2 grow" style="font-size:17px">${esc(c.opp_name || 'التحدي')} · تحدي</div>
-        ${picking ? `<div class="ch-timer ${left <= 3 ? 'hot' : ''}" id="chsec">${Math.ceil(left)}</div>` : `<span class="pill">${esc(statusText(c))}</span>`}</div>
-      <div class="card">
-        <div class="ch-match"><span>${esc(c.match.home)}</span><span class="mute sm">×</span><span>${esc(c.match.away)}</span></div>
-        <div class="ch-bar"><i style="width:${prog}%"></i></div>
-        <div class="row"><span class="sm mute grow">اختياراتك ${c.me.count}/11 · الخصم ${c.opp.count}/11</span><span class="sm" style="color:var(--accent2)">${esc(hint)}</span></div>
-        ${c.match.predicted ? '<div class="ch-note" style="margin-top:6px">التشكيلات متوقعة — إذا نزلت الرسمية بتتحدّث لحالها.</div>' : ''}
+    return `<div class="ch-page">
+      <div class="ch-top">
+        <button class="ibtn" data-a="chback">‹</button>
+        <div class="grow"><div class="ch-kicker">DRAFT BATTLE</div><div class="ch-title2">${esc(c.opp_name || 'التحدي')} <span style="color:#6ff0b8">VS</span> أنت</div></div>
+        ${picking ? `<div class="ch-timer ${left <= 3 ? 'hot' : ''}" id="chtimer" style="--p:${Math.max(0, Math.min(100, (left / PICK_SECONDS) * 100))}%"><span id="chsec">${Math.ceil(left)}</span></div>` : `<span class="pill">${esc(statusText(c))}</span>`}
+      </div>
+      <div class="ch-arena">
+        ${arenaTop(c.status === 'locked' ? 'FULL TIME SOON' : 'ARENA LIVE')}
+        <div class="ch-versus">${sideCard(c.match.home, c.match.home_logo, 'HOME')}<div class="ch-vsbadge">VS</div>${sideCard(c.match.away, c.match.away_logo, 'AWAY')}</div>
+        <div class="ch-meter"><i style="width:${prog}%"></i></div>
+        <div class="ch-statline"><span>تشكيلتك <b>${c.me.count}/11</b></span><span>الخصم <b>${c.opp.count}/11</b></span><span>${esc(statusText(c))}</span></div>
+        <div class="ch-turn">${esc(hint)}</div>
+        ${c.match.predicted ? '<div class="ch-foot" style="text-align:start;margin-top:7px">التشكيلات متوقعة — إذا نزلت الرسمية بتتحدّث لحالها.</div>' : ''}
       </div>
       ${pitch('home', c, st)}
       ${pitch('away', c, st)}
-      ${c.status === 'locked' ? `<div class="card" style="text-align:center"><div class="h2" style="font-size:16px">بانتظار التقييمات</div><div class="sm mute">النتيجة ما بتنعلن إلا بعد ما تكتمل تقييمات اللاعبين.</div></div>` : squadSection(c, st)}
-      ${c.status === 'drafting' && c.me.count >= 11 && c.opp.count < 11 ? '<div class="card sm mute" style="text-align:center">خلصت اختياراتك. استنى الخصم يكمّل.</div>' : ''}
+      ${c.status === 'locked' ? `<div class="ch-empty"><div class="h2" style="font-size:17px">بانتظار التقييمات</div><div class="sm mute" style="margin-top:5px">النتيجة ما بتنعلن إلا بعد ما تكتمل تقييمات اللاعبين.</div></div>` : squadSection(c, st)}
+      ${c.status === 'drafting' && c.me.count >= 11 && c.opp.count < 11 ? '<div class="ch-note-card" style="text-align:center">خلصت اختياراتك. استنى الخصم يكمّل.</div>' : ''}
     </div>`;
   }
 
@@ -385,23 +522,24 @@
         <span class="grow"><b>${esc(p.name || p.player_id)}</b> ${cap === p.player_id ? '<span class="ch-badge">كابتن ×2</span>' : ''}
           <div class="sm mute">${POS_AR[p.position] || ''}${p.auto ? ' · <span class="ch-auto">اختيار تلقائي</span>' : ''}</div></span>
       </div>`).join('');
-    return `<div class="stack">
-      <div class="row"><button class="ibtn" data-a="chback">‹</button><div class="h2 grow" style="font-size:17px">نتيجة التحدي</div></div>
-      <div class="card stack" style="text-align:center">
-        <div class="h2" style="font-size:19px;color:${win ? 'var(--ok)' : draw ? 'var(--fg)' : 'var(--bad)'}">${win ? 'فزت! 🏆' : draw ? 'تعادل' : 'خسرت'}</div>
+    return `<div class="ch-page">
+      <div class="ch-top"><button class="ibtn" data-a="chback">‹</button><div class="grow"><div class="ch-kicker">FINAL WHISTLE</div><div class="ch-title2">نتيجة التحدي</div></div></div>
+      <div class="ch-hero">
+        <div class="ch-kicker">${win ? 'VICTORY' : draw ? 'DRAW' : 'DEFEAT'}</div>
+        <div class="ch-title" style="font-size:28px">${win ? 'فزت! 🏆' : draw ? 'تعادل' : 'خسرت'}</div>
         <div class="ch-score"><b class="${win ? 'win' : ''}">${r.mine}</b><span>-</span><b class="${r.outcome === 'loss' ? 'win' : ''}">${r.opp}</b></div>
-        <div class="sm mute">${esc(c.match.home)} × ${esc(c.match.away)} · ${esc(statusText(c))}</div>
-        <div class="sm mute">أنت ${r.mine} · ${esc(c.opp_name || 'الخصم')} ${r.opp}</div>
+        <div class="ch-sub">${esc(c.match.home)} × ${esc(c.match.away)}</div>
+        <div class="ch-result-banner" style="margin-top:10px">أنت ${r.mine} · ${esc(c.opp_name || 'الخصم')} ${r.opp}</div>
       </div>
-      <div class="card">
-        <div class="row" style="margin-bottom:6px">
+      <div class="ch-card">
+        <div class="row" style="margin-bottom:7px">
           <button class="ch-tag ${side === 'me' ? 'on' : ''}" data-a="chview" data-v="me">تشكيلتك</button>
           <button class="ch-tag ${side === 'opp' ? 'on' : ''}" data-a="chview" data-v="opp">تشكيلة الخصم</button>
         </div>
         ${rows}
-        <div class="sm mute" style="margin-top:8px">النقاط من تقييم كل لاعب بالمباراة، والكابتن محسوب مرتين.</div>
+        <div class="ch-foot" style="text-align:start;margin-top:8px">النقاط من تقييم كل لاعب بالمباراة، والكابتن محسوب مرتين.</div>
       </div>
-      <button class="btn ghost" data-a="chback">تحدي جديد</button>
+      <button class="btn ch-cta" data-a="chback">تحدي جديد</button>
     </div>`;
   }
 
@@ -527,15 +665,17 @@
     if (c.status === 'drafting' && fn.left != null) {
       const rem = Math.max(0, fn.left - (Date.now() - fn.leftAt) / 1000);
       const el = document.getElementById('chsec');
-      if (el) { el.textContent = Math.ceil(rem); el.classList.toggle('hot', rem <= 3); }
+      const box = document.getElementById('chtimer');
+      if (el) el.textContent = Math.ceil(rem);
+      if (box) { box.classList.toggle('hot', rem <= 3); box.style.setProperty('--p', Math.max(0, Math.min(100, (rem / PICK_SECONDS) * 100)) + '%'); }
       if (isDemo() && rem <= 0 && c.turn === c.side) { demoAutoMe(); return; }
     }
   }, 250);
   setInterval(async function () {
     if (S.tab !== 'challenge' || fn.view !== 'room' || !fn.s || isDemo()) return;
     const c = fn.s.challenge;
-    if (c.status !== 'drafting') return;
-    if (Date.now() - fn.leftAt < 1100) return;
+    if (!['waiting', 'drafting', 'locked'].includes(c.status)) return;
+    if (Date.now() - fn.pollAt < 1600) return;
     await refresh();
   }, 1300);
 

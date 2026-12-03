@@ -67,9 +67,11 @@ const [a, b, c] = R.matches.map((m) => m.id);
 assert.equal((await call("/api/round?tier=pro", { user: "2" })).s, 403, "pro needs subscription");
 
 // predictions: editable before lock, tier gating, boost
-assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1", btts: "y" } })).ok, true);
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1", btts: "y", combo: "1Y" } })).ok, true, "wdl + btts + combo save");
 // a saved pick stays editable until the round locks (the UI shows "تقدر تعدّله قبل الإقفال")
-assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1", btts: "y" } })).ok, true, "re-saving a pick is allowed before lock");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1", btts: "y", combo: "1Y" } })).ok, true, "re-saving a pick is allowed before lock");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, combo: "1Y" } })).ok, true, "combo alone is a valid free pick");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, combo: "9Y" } })).error, "bad_pick", "unknown combo rejected");
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, cor: "o" } })).error, "pro_only");
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, wdl: "X", boost: true } })).error, "pro_only");
 assert.equal((await call("/api/total", { user: "2", body: { round_id: R.round.id, guess: 9 } })).ok, true);
@@ -103,10 +105,10 @@ const st = await call("/api/admin/settle", { body: { round_id: rd.round_id, resu
 assert.equal(st.total_goals, 5);
 const rk = await call("/api/ranking?tier=free", { user: "2" });
 const pts = Object.fromEntries(rk.rows.map((r) => [r.name, r.points]));
-assert.equal(pts["سلطان"], 2 + 1, "user2: wdl 2 + btts 1, total guess off by 4 -> 0");
+assert.equal(pts["سلطان"], 2 + 1 + 4, "user2: wdl 2 + btts 1 + combo 4, total guess off by 4 -> 0");
 assert.equal(pts["الصقر"], 2 + 2, "user4: wdl 2 + total off by 1 -> 2");
 assert.equal(pts["نجم"], 0, "user3 wrong picks, total off by 5");
-assert.equal(rk.rows[0].name, "الصقر");
+assert.equal(rk.rows[0].name, "سلطان", "the combo is worth 4 points");
 assert.deepEqual((await call("/api/me", { user: "4" })).frames, ["free_blue"], "first achievement XP reaches level 2 -> free_blue; gold needs two 1st places, not one round");
 assert.equal((await call("/api/predict", { user: "3", body: { match_id: b, wdl: "1" } })).error, "round_locked", "settled round closed");
 

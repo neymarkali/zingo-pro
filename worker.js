@@ -3,7 +3,7 @@
 import { CHALLENGE_SCHEMA, handleChallenge } from "./challenges.js";
 import { syncFixtures, diagnoseLineups } from "./highlightly.js";
 
-const POINTS = { wdl: 2, btts: 1, cor: 1, car: 1, ex: 5 };
+const POINTS = { wdl: 2, btts: 1, cor: 1, car: 1, ex: 5, combo: 4 };
 const TOTAL_POINTS = [3, 2, 1]; // exact, off by 1, off by 2
 const NAME_COOLDOWN_DAYS = 30;
 const TIERS = ["free", "pro", "vip"];
@@ -68,7 +68,7 @@ const SCHEMA = [
     ph REAL, pd REAL, pa REAL, hg INTEGER, ag INTEGER, corners INTEGER, cards INTEGER)`,
   `CREATE TABLE IF NOT EXISTS z_picks (
     tg TEXT NOT NULL, match_id INTEGER NOT NULL, round_id INTEGER NOT NULL,
-    wdl TEXT, btts TEXT, cor TEXT, car TEXT, dc TEXT, ex_h INTEGER, ex_a INTEGER,
+    wdl TEXT, btts TEXT, cor TEXT, car TEXT, dc TEXT, combo TEXT, ex_h INTEGER, ex_a INTEGER,
     boost INTEGER NOT NULL DEFAULT 0, saved_at INTEGER NOT NULL, points INTEGER,
     PRIMARY KEY (tg, match_id))`,
   `CREATE TABLE IF NOT EXISTS z_totals (
@@ -86,6 +86,7 @@ async function ensureSchema(env) {
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN scored INTEGER NOT NULL DEFAULT 0").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN home_crest TEXT").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN away_crest TEXT").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_picks ADD COLUMN combo TEXT").run(); } catch (e) { /* column already exists */ }
   // friend challenge: real provider matches, photos and predicted lineups
   for (const sql of [
     "ALTER TABLE z_challenges ADD COLUMN src TEXT NOT NULL DEFAULT 'match'",
@@ -212,6 +213,7 @@ function scorePick(tier, m, p) {
     if (p.wdl && p.wdl === res) pts += dyn ? dyn.wdl[res] : POINTS.wdl;
     if (p.dc && dyn && p.dc.includes(res === "X" ? "X" : res)) pts += dyn.dc[p.dc];
     if (p.btts && (p.btts === "y") === (m.hg > 0 && m.ag > 0)) pts += POINTS.btts;
+    if (p.combo && tier === "free" && p.combo[0] === res && p.combo[1] === "Y" && m.hg > 0 && m.ag > 0) pts += POINTS.combo;
     if (p.cor && m.corners != null && m.cor_line != null && (p.cor === "o") === (m.corners > m.cor_line)) pts += POINTS.cor;
     if (p.car && m.cards != null && m.car_line != null && (p.car === "o") === (m.cards > m.car_line)) pts += POINTS.car;
   }
@@ -254,6 +256,7 @@ function xpForPick(tier, m, p) {
   if (p.cor && m.corners != null && m.cor_line != null && (p.cor === "o") === (m.corners > m.cor_line)) x += XP.extraOption;
   if (p.car && m.cards != null && m.car_line != null && (p.car === "o") === (m.cards > m.car_line)) x += XP.extraOption;
   if (p.dc && tier === "vip" && p.dc.includes(res)) x += XP.extraOption;
+  if (p.combo && tier === "free" && p.combo[0] === res && p.combo[1] === "Y" && m.hg > 0 && m.ag > 0) x += XP.extraOption;
   return x;
 }
 async function addXp(env, tg, n) {
@@ -401,11 +404,11 @@ async function getRound(env, user, tier, roundId) {
   const settled = r.status === "settled";
   // share of players who picked each option (only counts saved picks)
   const shareOf = async (matchId) => {
-    const rows = (await env.DB.prepare("SELECT wdl, btts, cor, car FROM z_picks WHERE match_id=?").bind(matchId).all()).results || [];
+    const rows = (await env.DB.prepare("SELECT wdl, btts, cor, car, combo FROM z_picks WHERE match_id=?").bind(matchId).all()).results || [];
     const n = rows.length || 0;
     const count = (k) => rows.reduce((o, x) => { if (x[k] != null && x[k] !== false) o[x[k]] = (o[x[k]] || 0) + 1; return o; }, {});
     const pct = (k) => { const c = count(k); return Object.fromEntries(Object.entries(c).map(([v, x]) => [v, Math.round((x * 100) / n)])); };
-    return { n, wdl: pct("wdl"), btts: pct("btts"), cor: pct("cor"), car: pct("car") };
+    return { n, wdl: pct("wdl"), btts: pct("btts"), cor: pct("cor"), car: pct("car"), combo: pct("combo") };
   };
   return json({
     ok: true,
@@ -421,7 +424,7 @@ async function getRound(env, user, tier, roundId) {
     boost_used: picks.some((p) => p.boost),
   });
 }
-const pickOut = (p) => ({ wdl: p.wdl, btts: p.btts, cor: p.cor, car: p.car, dc: p.dc, ex: p.ex_h != null ? { h: p.ex_h, a: p.ex_a } : null, boost: !!p.boost, points: p.points });
+const pickOut = (p) => ({ wdl: p.wdl, btts: p.btts, cor: p.cor, car: p.car, dc: p.dc, combo: p.combo, ex: p.ex_h != null ? { h: p.ex_h, a: p.ex_a } : null, boost: !!p.boost, points: p.points });
 
 async function predict(env, user, b) {
   const m = await env.DB.prepare("SELECT m.*, r.tier, r.lock_at, r.status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(Number(b.match_id)).first();
@@ -431,20 +434,21 @@ async function predict(env, user, b) {
   if (!(await env.DB.prepare("SELECT 1 x FROM z_players WHERE tg=?").bind(user.id).first())) return fail("profile_required", 403);
   if (m.status !== "open" || now() >= m.lock_at) return fail("round_locked", 403);
   const oneOf = (v, set) => (v == null ? null : set.includes(v) ? v : false);
-  let wdl = oneOf(b.wdl, ["1", "X", "2"]), btts = oneOf(b.btts, ["y", "n"]), cor = oneOf(b.cor, ["o", "u"]), car = oneOf(b.car, ["o", "u"]), dc = oneOf(b.dc, ["1X", "12", "X2"]);
-  if ([wdl, btts, cor, car, dc].includes(false)) return fail("bad_pick");
+  let wdl = oneOf(b.wdl, ["1", "X", "2"]), btts = oneOf(b.btts, ["y", "n"]), cor = oneOf(b.cor, ["o", "u"]), car = oneOf(b.car, ["o", "u"]), dc = oneOf(b.dc, ["1X", "12", "X2"]), combo = oneOf(b.combo, ["1Y", "XY", "2Y"]);
+  if ([wdl, btts, cor, car, dc, combo].includes(false)) return fail("bad_pick");
   let exh = null, exa = null;
   if (b.ex) {
     if (m.tier !== "vip") return fail("vip_only", 403);
     exh = Number(b.ex.h); exa = Number(b.ex.a);
     if (!Number.isInteger(exh) || !Number.isInteger(exa) || exh < 0 || exa < 0 || exh > 9 || exa > 9) return fail("bad_pick");
-    wdl = btts = cor = car = dc = null; // exact score locks the other options for this match only
+    wdl = btts = cor = car = dc = combo = null; // exact score locks the other options for this match only
   }
   if ((cor || car) && m.tier === "free") return fail("pro_only", 403);
+  if (combo && m.tier !== "free") return fail("pro_only", 403);
   if (dc && m.tier !== "vip") return fail("vip_only", 403);
   const boost = b.boost ? 1 : 0;
   if (boost && m.tier === "free") return fail("pro_only", 403);
-  if (!(wdl || btts || cor || car || dc || exh != null)) return fail("empty_pick");
+  if (!(wdl || btts || cor || car || dc || combo || exh != null)) return fail("empty_pick");
   if (boost) {
     const used = await env.DB.prepare("SELECT 1 x FROM z_picks WHERE tg=? AND round_id=? AND boost=1 AND match_id<>?").bind(user.id, m.round_id, m.id).first();
     if (used) return fail("boost_used", 409);
@@ -452,10 +456,10 @@ async function predict(env, user, b) {
   // Was there already a pick for this match? Only the first save earns the save XP.
   const existed = await env.DB.prepare("SELECT 1 x FROM z_picks WHERE tg=? AND match_id=?").bind(user.id, m.id).first();
   await env.DB.prepare(
-    `INSERT INTO z_picks (tg,match_id,round_id,wdl,btts,cor,car,dc,ex_h,ex_a,boost,saved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-     ON CONFLICT(tg,match_id) DO UPDATE SET wdl=excluded.wdl,btts=excluded.btts,cor=excluded.cor,car=excluded.car,dc=excluded.dc,
+    `INSERT INTO z_picks (tg,match_id,round_id,wdl,btts,cor,car,dc,combo,ex_h,ex_a,boost,saved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(tg,match_id) DO UPDATE SET wdl=excluded.wdl,btts=excluded.btts,cor=excluded.cor,car=excluded.car,dc=excluded.dc,combo=excluded.combo,
        ex_h=excluded.ex_h,ex_a=excluded.ex_a,boost=excluded.boost,saved_at=excluded.saved_at`
-  ).bind(user.id, m.id, m.round_id, wdl, btts, cor, car, dc, exh, exa, boost, now()).run();
+  ).bind(user.id, m.id, m.round_id, wdl, btts, cor, car, dc, combo, exh, exa, boost, now()).run();
   if (!existed) await addXp(env, user.id, XP.save);
   return json({ ok: true });
 }

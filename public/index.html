@@ -326,7 +326,7 @@ const T={BAR:['برشلونة','#a50044','#1b2f6b','#edbb00',86],RMA:['ريال 
 let MATCHES=[['BAR','RMA','21:00',9.5,4.5],['INT','MIL','19:45',9.5,5.5],['ARS','CHE','17:30',10.5,4.5],['NAP','JUV','20:45',8.5,5.5],['LIV','MCI','22:00',10.5,3.5]]
  .map((m,i)=>({id:i+1,h:m[0],a:m[1],t:m[2],cor:m[3],car:m[4]}));
 function TM(k){if(T[k])return T[k];let h=0;for(const c of String(k))h=(h*31+c.charCodeAt(0))>>>0;const hue=h%360;return[k,`hsl(${hue} 65% 45%)`,`hsl(${hue} 70% 22%)`,'#ffffff',78]}
-const POINTS={wdl:2,btts:1,cor:1,car:1,ex:5};
+const POINTS={wdl:2,btts:1,cor:1,car:1,ex:5,combo:4};
 function probs(m){ // team strength -> win/draw/lose odds (VIP smart points). Fixed when the round is created.
   const d=TM(m.h)[4]-TM(m.a)[4]+3,ph=1/(1+Math.pow(10,-d/12)),pd=Math.max(.18,.30-.012*Math.abs(d)),r=1-pd;
   return{h:r*ph,d:pd,a:r*(1-ph)};
@@ -531,7 +531,7 @@ function optBtn(m,key,val,label,sub,fx){
 }
 function matchHTML(m,fx){
   const tier=S.tier,p=S.picks[m.id]||{},saved=S.saved[m.id],H=TM(m.h)[0],A=TM(m.a)[0],w=pts(tier,m,'wdl'),d=pts(tier,m,'dc1X')&&pts(tier,m,'dc');
-  const wp=tier==='vip'?w:{1:2,X:2,2:2},has=p.wdl||p.btts||p.cor||p.car||p.dc||p.ex;
+  const wp=tier==='vip'?w:{1:2,X:2,2:2},has=p.wdl||p.btts||p.cor||p.car||p.dc||p.combo||p.ex;
   const boosted=S.boost===m.id;
   const mk=(t,inner,extra)=>`<div class="mk"><div class="t"><span>${t}</span>${extra||''}</div>${inner}</div>`;
   const open=S.openM===m.id;
@@ -541,6 +541,9 @@ function matchHTML(m,fx){
   const boostBtn=tier==='free'?'':`<button class="bst${boosted?' on':''}" data-a="boost" data-m="${m.id}" ${saved&&!boosted?'disabled':''}>⚡ تعزيز ×2</button>`;
   h+=mk('نتيجة المباراة',`<div class="opts o3">${optBtn(m,'wdl','1','فوز '+H,wp[1],fx==='wdl1')}${optBtn(m,'wdl','X','تعادل',wp.X,fx==='wdlX')}${optBtn(m,'wdl','2','فوز '+A,wp[2],fx==='wdl2')}</div>`,boostBtn);
   h+=mk('هل يسجل الفريقان؟',`<div class="opts o2">${optBtn(m,'btts','y','نعم',POINTS.btts,fx==='bttsy')}${optBtn(m,'btts','n','لا',POINTS.btts,fx==='bttsn')}</div>`);
+  if(tier==='free'){
+    h+=mk('الكومبو · +٤ نقاط',`<div class="opts o3">${optBtn(m,'combo','1Y','فوز '+H+' + يسجلان',POINTS.combo,fx==='combo1Y')}${optBtn(m,'combo','XY','تعادل + يسجلان',POINTS.combo,fx==='comboXY')}${optBtn(m,'combo','2Y','فوز '+A+' + يسجلان',POINTS.combo,fx==='combo2Y')}</div><p class="sm mute" style="margin:4px 0 0">الكومبو بينحسب لحاله: النتيجة الصح + الفريقان يسجلان = ٤ نقاط.</p>`);
+  }
   if(tier!=='free'){
     h+=mk('عدد الركنيات',`<div class="opts o2">${optBtn(m,'cor','o','أكثر من '+m.cor,POINTS.cor,fx==='coro')}${optBtn(m,'cor','u','أقل من '+m.cor,POINTS.cor,fx==='coru')}</div>`);
     h+=mk('عدد البطاقات',`<div class="opts o2">${optBtn(m,'car','o','أكثر من '+m.car,POINTS.car,fx==='caro')}${optBtn(m,'car','u','أقل من '+m.car,POINTS.car,fx==='caru')}</div>`);
@@ -767,12 +770,12 @@ async function loadRound(tier){
   if(!r.round){MATCHES=[];S.roundId=null;return}
   S.roundId=r.round.id;S.roundTitle=r.round.title;LOCK_AT=r.round.lock_at*1000;
   MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,hc:m.home_crest||null,ac:m.away_crest||null,t:fmtKO(m.kickoff),kt:m.kickoff,res:!!m.result,r:m.result||null,pt:m.pick&&m.pick.points!=null?m.pick.points:null,cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
-  r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','ex'])if(m.pick[k])q[k]=m.pick[k];S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
+  r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','combo','ex'])if(m.pick[k])q[k]=m.pick[k];S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
   if(r.total)S.tg={v:r.total.guess,saved:true};
 }
 async function apiSave(mid){
   const p=S.picks[mid]||{};
-  const r=await API.call('/api/predict',{match_id:mid,wdl:p.wdl,btts:p.btts,cor:p.cor,car:p.car,dc:p.dc,ex:p.ex,boost:S.boost===mid});
+  const r=await API.call('/api/predict',{match_id:mid,wdl:p.wdl,btts:p.btts,cor:p.cor,car:p.car,dc:p.dc,combo:p.combo,ex:p.ex,boost:S.boost===mid});
   if(!r.ok){toast(errMsg(r.error));if(r.error==='boost_used')S.boost=null;return render()}
   hap('ok');toast('تم حفظ التوقع');const y=scrollY;await loadRound();render();scrollTo(0,y);
 }
