@@ -67,7 +67,13 @@ const [a, b, c] = R.matches.map((m) => m.id);
 assert.equal((await call("/api/round?tier=pro", { user: "2" })).s, 403, "pro needs subscription");
 
 // predictions: editable before lock, tier gating, boost
-assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1", btts: "y", combo: "1Y" } })).ok, true, "wdl + btts + combo save");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1", btts: "y", combo: "1Y" } })).ok, true, "combo save drops normal options");
+const comboPick = () => call("/api/round?tier=free", { user: "2" }).then((r) => r.matches.find((m) => m.id === a).pick);
+assert.deepEqual((await comboPick()), { wdl: null, btts: null, cor: null, car: null, dc: null, combo: "1Y", ex: null, boost: false, points: null }, "combo locks wdl/btts");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1" } })).ok, true, "normal pick drops combo");
+assert.equal((await comboPick()).combo, null, "normal pick clears combo");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, combo: "1Y" } })).ok, true, "combo restored");
+assert.equal((await comboPick()).wdl, null, "combo still clears normal options");
 // a saved pick stays editable until the round locks (the UI shows "تقدر تعدّله قبل الإقفال")
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1", btts: "y", combo: "1Y" } })).ok, true, "re-saving a pick is allowed before lock");
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, combo: "1Y" } })).ok, true, "combo alone is a valid free pick");
@@ -78,7 +84,7 @@ assert.equal((await call("/api/total", { user: "2", body: { round_id: R.round.id
 assert.equal((await call("/api/total", { user: "2", body: { round_id: R.round.id, guess: 9 } })).ok, true, "total guess is editable before lock");
 await call("/api/predict", { user: "3", body: { match_id: a, wdl: "2", btts: "n" } });
 await call("/api/total", { user: "3", body: { round_id: R.round.id, guess: 10 } });
-await call("/api/total", { user: "4", body: { round_id: R.round.id, guess: 4 } });
+await call("/api/total", { user: "4", body: { round_id: R.round.id, guess: 5 } });
 await call("/api/predict", { user: "4", body: { match_id: a, wdl: "1" } });
 
 // paid contests stay closed until PAID_OPEN=1, even for subscribers
@@ -105,10 +111,10 @@ const st = await call("/api/admin/settle", { body: { round_id: rd.round_id, resu
 assert.equal(st.total_goals, 5);
 const rk = await call("/api/ranking?tier=free", { user: "2" });
 const pts = Object.fromEntries(rk.rows.map((r) => [r.name, r.points]));
-assert.equal(pts["سلطان"], 2 + 1 + 4, "user2: wdl 2 + btts 1 + combo 4, total guess off by 4 -> 0");
-assert.equal(pts["الصقر"], 2 + 2, "user4: wdl 2 + total off by 1 -> 2");
+assert.equal(pts["سلطان"], 4, "user2: combo-only correct is worth 4");
+assert.equal(pts["الصقر"], 2 + 3, "user4: wdl 2 + exact total 3");
 assert.equal(pts["نجم"], 0, "user3 wrong picks, total off by 5");
-assert.equal(rk.rows[0].name, "سلطان", "the combo is worth 4 points");
+assert.equal(rk.rows[0].name, "الصقر");
 assert.deepEqual((await call("/api/me", { user: "4" })).frames, ["free_blue"], "first achievement XP reaches level 2 -> free_blue; gold needs two 1st places, not one round");
 assert.equal((await call("/api/predict", { user: "3", body: { match_id: b, wdl: "1" } })).error, "round_locked", "settled round closed");
 

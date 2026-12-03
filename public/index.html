@@ -522,7 +522,9 @@ function menuHTML(){
 /* ---------- Matches ---------- */
 function optBtn(m,key,val,label,sub,fx){
   const p=S.picks[m.id]||{},saved=S.saved[m.id],on=(p[key]===val);
-  const locked=(p.ex&&key!=='ex')||isLocked();
+  // combo is exclusive with the normal free options, in both directions
+  const comboLock=key==='combo'?!!(p.wdl||p.btts):!!p.combo;
+  const locked=(p.ex&&key!=='ex')||isLocked()||comboLock;
   // once this option is chosen, show what share of players chose the same option
   const sk=(key==='ex')?null:m.sh&&m.sh[key];
   const pc=(on&&sk&&sk[val]!=null)?sk[val]:null;
@@ -720,7 +722,7 @@ document.addEventListener('click',async e=>{
   else if(a==='adm'){S.tier='admin';AD.tab='new';render();scrollTo(0,0)}
   else if(a==='tab'){S.tab=v;if(v==='rank')await loadRank();if(v==='challenge'&&window.CHAL)await CHAL.enter();render();scrollTo(0,0)}
   else if(a==='sw'){if(v!==S.tier&&gate(v)){await loadRound(v);cinematic(v)}}
-  else if(a==='pick'){const p=S.picks[mid]||(S.picks[mid]={}),k=b.dataset.k;p[k]=p[k]===v?undefined:v;if(p[k]===undefined)delete p[k];const y=scrollY;render();scrollTo(0,y)}
+  else if(a==='pick'){const p=S.picks[mid]||(S.picks[mid]={}),k=b.dataset.k;if(k==='combo'&&p.combo!==v){delete p.wdl;delete p.btts;delete p.cor;delete p.car;delete p.dc}else if(k!=='combo'&&p.combo){delete p.combo}p[k]=p[k]===v?undefined:v;if(p[k]===undefined)delete p[k];const y=scrollY;render();scrollTo(0,y)}
   else if(a==='mtog'){S.openM=S.openM===mid?null:mid;const y=scrollY;render();scrollTo(0,y)}
   else if(a==='boost'){S.boost=S.boost===mid?null:mid;if(S.boost)toast('تم تفعيل التعزيز لهذه المباراة (مرة واحدة بالجولة)');const y=scrollY;render();scrollTo(0,y)}
   else if(a==='ex'){const p=S.picks[mid]||(S.picks[mid]={});if(p.ex)delete p.ex;else{S.picks[mid]={ex:{h:1,a:1}}}const y=scrollY;render();scrollTo(0,y)}
@@ -770,7 +772,7 @@ async function loadRound(tier){
   if(!r.round){MATCHES=[];S.roundId=null;return}
   S.roundId=r.round.id;S.roundTitle=r.round.title;LOCK_AT=r.round.lock_at*1000;
   MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,hc:m.home_crest||null,ac:m.away_crest||null,t:fmtKO(m.kickoff),kt:m.kickoff,res:!!m.result,r:m.result||null,pt:m.pick&&m.pick.points!=null?m.pick.points:null,cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
-  r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','combo','ex'])if(m.pick[k])q[k]=m.pick[k];S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
+  r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','combo','ex'])if(m.pick[k])q[k]=m.pick[k];if(q.combo){delete q.wdl;delete q.btts}S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
   if(r.total)S.tg={v:r.total.guess,saved:true};
 }
 async function apiSave(mid){

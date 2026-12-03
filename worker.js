@@ -213,7 +213,7 @@ function scorePick(tier, m, p) {
     if (p.wdl && p.wdl === res) pts += dyn ? dyn.wdl[res] : POINTS.wdl;
     if (p.dc && dyn && p.dc.includes(res === "X" ? "X" : res)) pts += dyn.dc[p.dc];
     if (p.btts && (p.btts === "y") === (m.hg > 0 && m.ag > 0)) pts += POINTS.btts;
-    if (p.combo && tier === "free" && p.combo[0] === res && p.combo[1] === "Y" && m.hg > 0 && m.ag > 0) pts += POINTS.combo;
+    if (p.combo && !p.wdl && !p.btts && tier === "free" && p.combo[0] === res && p.combo[1] === "Y" && m.hg > 0 && m.ag > 0) pts += POINTS.combo;
     if (p.cor && m.corners != null && m.cor_line != null && (p.cor === "o") === (m.corners > m.cor_line)) pts += POINTS.cor;
     if (p.car && m.cards != null && m.car_line != null && (p.car === "o") === (m.cards > m.car_line)) pts += POINTS.car;
   }
@@ -256,7 +256,7 @@ function xpForPick(tier, m, p) {
   if (p.cor && m.corners != null && m.cor_line != null && (p.cor === "o") === (m.corners > m.cor_line)) x += XP.extraOption;
   if (p.car && m.cards != null && m.car_line != null && (p.car === "o") === (m.cards > m.car_line)) x += XP.extraOption;
   if (p.dc && tier === "vip" && p.dc.includes(res)) x += XP.extraOption;
-  if (p.combo && tier === "free" && p.combo[0] === res && p.combo[1] === "Y" && m.hg > 0 && m.ag > 0) x += XP.extraOption;
+  if (p.combo && !p.wdl && !p.btts && tier === "free" && p.combo[0] === res && p.combo[1] === "Y" && m.hg > 0 && m.ag > 0) x += XP.extraOption;
   return x;
 }
 async function addXp(env, tg, n) {
@@ -424,7 +424,12 @@ async function getRound(env, user, tier, roundId) {
     boost_used: picks.some((p) => p.boost),
   });
 }
-const pickOut = (p) => ({ wdl: p.wdl, btts: p.btts, cor: p.cor, car: p.car, dc: p.dc, combo: p.combo, ex: p.ex_h != null ? { h: p.ex_h, a: p.ex_a } : null, boost: !!p.boost, points: p.points });
+function pickOut(p) {
+  // combo is a single, self-contained pick: it always clears the old wdl/btts
+  // options. Old rows that still carry both are read as normal picks only.
+  const combo = p.combo && !p.wdl && !p.btts ? p.combo : null;
+  return { wdl: combo ? null : p.wdl, btts: combo ? null : p.btts, cor: p.cor, car: p.car, dc: p.dc, combo, ex: p.ex_h != null ? { h: p.ex_h, a: p.ex_a } : null, boost: !!p.boost, points: p.points };
+}
 
 async function predict(env, user, b) {
   const m = await env.DB.prepare("SELECT m.*, r.tier, r.lock_at, r.status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(Number(b.match_id)).first();
@@ -446,6 +451,10 @@ async function predict(env, user, b) {
   if ((cor || car) && m.tier === "free") return fail("pro_only", 403);
   if (combo && m.tier !== "free") return fail("pro_only", 403);
   if (dc && m.tier !== "vip") return fail("vip_only", 403);
+  // Combo is exclusive: choosing it drops the normal free options, and choosing
+  // a normal option drops the combo. This also cleans picks saved before the rule.
+  if (combo) { wdl = btts = cor = car = dc = null; }
+  else if (wdl || btts) { combo = null; }
   const boost = b.boost ? 1 : 0;
   if (boost && m.tier === "free") return fail("pro_only", 403);
   if (!(wdl || btts || cor || car || dc || combo || exh != null)) return fail("empty_pick");
