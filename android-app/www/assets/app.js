@@ -26,6 +26,39 @@ const S = {
 const Local = typeof window !== "undefined" && window.Capacitor && window.Capacitor.Plugins
   ? window.Capacitor.Plugins.LocalNotifications
   : null;
+const Push = typeof window !== "undefined" && window.Capacitor && window.Capacitor.Plugins
+  ? window.Capacitor.Plugins.PushNotifications
+  : null;
+
+/* ---------- push notifications (FCM) ---------- */
+async function initPush() {
+  if (!Push) return;
+  try {
+    const perm = await Push.requestPermissions();
+    if (perm.receive !== "granted") return;
+    await Push.register();
+  } catch (e) {
+    console.warn("push init failed", e);
+  }
+}
+Push && Push.addListener("registration", async (t) => {
+  const token = t && t.value;
+  if (!token) return;
+  try { await api.pushRegister(token, "android"); } catch { /* best effort */ }
+});
+Push && Push.addListener("registrationError", (e) => console.warn("push reg error", e));
+Push && Push.addListener("pushNotificationReceived", (n) => {
+  const title = (n && n.title) || "ZINGO";
+  const body = (n && n.body) || "";
+  toast(title + " — " + body);
+});
+Push && Push.addListener("pushNotificationActionPerformed", (a) => {
+  const data = (a && a.notification && a.notification.data) || {};
+  if (data.screen === "matches") switchTab("matches");
+  if (data.screen === "ranking") switchTab("ranking");
+  if (data.screen === "champions") switchTab("champions");
+  if (data.screen === "me") switchTab("me");
+});
 let notifId = 1;
 async function notify(title, body) {
   toast(title + " — " + body);
@@ -90,6 +123,7 @@ async function boot() {
     S.me = me;
     net(true);
     hideBoot();
+    initPush();
     if (!me.consent_ok || !me.player) { hideBoot(); return showOnboard(me); }
     $("#tabbar").hidden = false;
     $("#tiers").hidden = false;

@@ -96,6 +96,8 @@ export const api = {
   champions: (limit = 8) => request("/api/champions?limit=" + limit),
   consent: (version) => request("/api/consent", { method: "POST", body: { version } }),
   profile: (body) => request("/api/profile", { method: "POST", body }),
+  pushRegister: (token, platform = "android") => request("/api/push/register", { method: "POST", body: { token, platform } }),
+  pushUnregister: (token) => request("/api/push/unregister", { method: "POST", body: { token } }),
 };
 
 /** Loads from the network and mirrors the last good answer on the device. */

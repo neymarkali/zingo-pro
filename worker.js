@@ -2,11 +2,67 @@
 // Tiers: free | pro | vip. Points follow the agreed rules (see POINTS / settle()).
 import { CHALLENGE_SCHEMA, handleChallenge } from "./challenges.js";
 import { syncFixtures, diagnoseLineups } from "./highlightly.js";
+import { emitWebhook } from "./webhooks.js";
 
 const POINTS = { wdl: 2, btts: 1, cor: 1, car: 1, ex: 5, combo: 4 };
 const TOTAL_POINTS = [3, 2, 1]; // exact, off by 1, off by 2
+// Paid round economics: 250 SYP per subscriber, 40/25/15% to the top three,
+// the remaining 20% covers running the competition.
+const ENTRY_FEE = 250;
+const PRIZE_SPLIT = [0.4, 0.25, 0.15];
+// Each match closes on its own: no picking or editing 30 minutes before its kickoff.
+const MATCH_LOCK_SECONDS = 30 * 60;
+// A round is over about two hours after its last kickoff.
+const ROUND_END_AFTER = 2 * 3600;
 const NAME_COOLDOWN_DAYS = 30;
 const TIERS = ["free", "pro", "vip"];
+// ---------- ranking / classes (تصنيف و كلسي) ----------
+// Season id = ISO week (YYYY-Www). RP resets each season.
+function seasonId(ts = Date.now()) {
+  const d = new Date(ts);
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const y = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  const w = Math.ceil(((t - y) / 86400000 + 1) / 7);
+  return t.getUTCFullYear() + "-W" + String(w).padStart(2, "0");
+}
+// tier thresholds (cumulative RP) — 6 tiers x 3 divisions
+const RANK_TIERS = [
+  { key: "bronze", name: "برونز", div: 3, min: 0 },
+  { key: "bronze", name: "برونز", div: 2, min: 100 },
+  { key: "bronze", name: "برونز", div: 1, min: 250 },
+  { key: "silver", name: "فضة", div: 3, min: 500 },
+  { key: "silver", name: "فضة", div: 2, min: 900 },
+  { key: "silver", name: "فضة", div: 1, min: 1400 },
+  { key: "gold", name: "ذهب", div: 3, min: 2000 },
+  { key: "gold", name: "ذهب", div: 2, min: 2800 },
+  { key: "gold", name: "ذهب", div: 1, min: 3800 },
+  { key: "platinum", name: "بلاتين", div: 3, min: 5000 },
+  { key: "platinum", name: "بلاتين", div: 2, min: 6500 },
+  { key: "platinum", name: "بلاتين", div: 1, min: 8200 },
+  { key: "diamond", name: "ماس", div: 3, min: 10000 },
+  { key: "diamond", name: "ماس", div: 2, min: 12500 },
+  { key: "diamond", name: "ماس", div: 1, min: 15500 },
+  { key: "legend", name: "أسطورة", div: 1, min: 19000 },
+];
+function rankForRp(rp) {
+  let cur = RANK_TIERS[0];
+  for (const t of RANK_TIERS) if (rp >= t.min) cur = t; else break;
+  const idx = RANK_TIERS.indexOf(cur);
+  const next = RANK_TIERS[idx + 1] || null;
+  return { tier: cur.key, name: cur.name, division: cur.div, rp, next_min: next ? next.min : null, progress: next ? Math.min(1, (rp - cur.min) / (next.min - cur.min)) : 1 };
+}
+async function addRp(env, tg, amount) {
+  if (!amount) return;
+  const s = seasonId();
+  const t = Math.floor(Date.now() / 1000);
+  const row = await env.DB.prepare("SELECT rp FROM z_ranks WHERE tg=? AND season=?").bind(tg, s).first();
+  const cur = row ? Number(row.rp) : 0;
+  await env.DB.prepare(
+    "INSERT INTO z_ranks (tg,season,rp,updated_at) VALUES (?,?,?,?) ON CONFLICT(tg,season) DO UPDATE SET rp=excluded.rp, updated_at=excluded.updated_at"
+  ).bind(tg, s, cur + amount, t).run();
+}
 const EMBLEM_COUNT = 24;
 const FRAMES = ["admin_crown", "free_blue", "free_dots", "free_green", "free_aurora", "bronze", "silver", "gold", "carbon", "ruby", "rope", "crystal", "crown", "star", "emerald", "halo", "kasi"];
 
@@ -75,6 +131,16 @@ const SCHEMA = [
     tg TEXT NOT NULL, round_id INTEGER NOT NULL, guess INTEGER NOT NULL,
     saved_at INTEGER NOT NULL, points INTEGER, PRIMARY KEY (tg, round_id))`,
   `CREATE INDEX IF NOT EXISTS z_picks_round ON z_picks(round_id, tg)`,
+  `CREATE TABLE IF NOT EXISTS z_ranks (
+    tg TEXT NOT NULL, season TEXT NOT NULL, rp INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL, PRIMARY KEY (tg, season))`,
+  `CREATE INDEX IF NOT EXISTS z_ranks_season ON z_ranks(season, rp DESC)`,
+  `CREATE TABLE IF NOT EXISTS z_push_tokens (
+    token TEXT PRIMARY KEY,
+    tg TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'android',
+    updated_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS z_push_tokens_tg ON z_push_tokens(tg)`,
   ...CHALLENGE_SCHEMA,
 ];
 
@@ -100,10 +166,18 @@ async function ensureSchema(env) {
 // ---------- helpers ----------
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// The standalone Android app runs on its own local origin and sends its session in a header,
+// so the API answers CORS. The Telegram Mini App is same-origin: these headers change nothing there.
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, X-Session-Token, X-Telegram-Init-Data, X-Dev-User",
+  "Access-Control-Max-Age": "86400",
+};
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS_HEADERS },
   });
 }
 const fail = (error, status = 400) => json({ ok: false, error }, status);
@@ -123,10 +197,30 @@ function safeEqual(a, b) {
 }
 // Bot tokens accepted for initData: the new bot (TELEGRAM_BOT_TOKEN_NEW) and the existing one (TELEGRAM_BOT_TOKEN).
 const botTokens = (env) => [env.TELEGRAM_BOT_TOKEN_NEW, env.TELEGRAM_BOT_TOKEN].filter(Boolean).map(String);
+// Signed session for the standalone app (Android / PWA), where Telegram initData is not available.
+const sessionSecret = (env) => String(env.SESSION_SECRET || botTokens(env)[0] || "zingo-local-dev-secret");
+async function signSession(id, env) {
+  const sig = hex(await hmac(new TextEncoder().encode(sessionSecret(env)), "session:" + id));
+  return id + "." + sig;
+}
+async function verifySession(token, env) {
+  const t = String(token || "");
+  const i = t.lastIndexOf(".");
+  if (i <= 0) return null;
+  const id = t.slice(0, i), sig = t.slice(i + 1);
+  if (!/^web:[A-Za-z0-9-]{8,64}$/.test(id)) return null;
+  const want = hex(await hmac(new TextEncoder().encode(sessionSecret(env)), "session:" + id));
+  return safeEqual(sig, want) ? id : null;
+}
 async function authUser(request, env) {
   if (env.DEV_AUTH === "1") {
     const dev = request.headers.get("X-Dev-User");
     if (dev) return { id: String(dev) };
+  }
+  const session = request.headers.get("X-Session-Token") || "";
+  if (session) {
+    const id = await verifySession(session, env);
+    return id ? { id } : { reason: "bad_session" };
   }
   const initData = request.headers.get("X-Telegram-Init-Data") || "";
   if (!initData) return { reason: "no_init_data" };
@@ -333,6 +427,9 @@ async function me(env, user) {
   const p = await env.DB.prepare("SELECT * FROM z_players WHERE tg=?").bind(user.id).first();
   const acc = await access(env, user.id);
   const awards = p ? ((await env.DB.prepare("SELECT frame FROM z_awards WHERE tg=?").bind(user.id).all()).results || []).map((r) => r.frame) : [];
+  const titles = await titleStats(env, user.id);
+  const titleFrame = titleFrameOn(titles) ? TITLE_FRAME : null;
+  const awardsAll = titleFrame ? [...new Set([...awards, titleFrame])] : awards;
   const days = p ? Math.max(0, Math.ceil((p.name_changed_at + NAME_COOLDOWN_DAYS * 86400 - now()) / 86400)) : 0;
   const xpRow = await env.DB.prepare("SELECT xp FROM z_xp WHERE tg=?").bind(user.id).first();
   const xp = xpRow ? xpRow.xp : 0;
@@ -349,8 +446,10 @@ async function me(env, user) {
   }));
   const consRow = await env.DB.prepare("SELECT version FROM z_consent WHERE tg=?").bind(user.id).first();
   const consent_ok = !!consRow && consRow.version === TERMS_VERSION;
-  const allFrames = acc.admin ? [...FRAMES] : awards;
-  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame }, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, paid_open: env.PAID_OPEN === "1", consent_ok });
+  const allFrames = acc.admin ? [...FRAMES] : awardsAll;
+  const rRow = await env.DB.prepare("SELECT rp FROM z_ranks WHERE tg=? AND season=?").bind(user.id, seasonId()).first();
+  const rank = rankForRp(rRow ? Number(rRow.rp) : 0);
+  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
 }
 
 async function saveProfile(env, user, body) {
@@ -364,7 +463,9 @@ async function saveProfile(env, user, body) {
   let frame = body.frame !== undefined ? body.frame : cur ? cur.frame : null;
   if (frame) {
     if (!FRAMES.includes(frame)) return fail("bad_frame");
-    const owned = acc.admin || !!(await env.DB.prepare("SELECT 1 x FROM z_awards WHERE tg=? AND frame=?").bind(user.id, frame).first());
+    let owned = acc.admin || !!(await env.DB.prepare("SELECT 1 x FROM z_awards WHERE tg=? AND frame=?").bind(user.id, frame).first());
+    // the golden title frame is computed from the settled rounds, never written to z_awards
+    if (!owned && frame === TITLE_FRAME) owned = titleFrameOn(await titleStats(env, user.id));
     if (!owned) return fail("frame_locked", 403);
   }
   let name = cur && cur.name, key = cur && cur.name_key, changed = cur ? cur.name_changed_at : t;
@@ -389,6 +490,24 @@ async function saveProfile(env, user, body) {
   return me(env, user);
 }
 
+// ---------- push tokens (FCM) for the standalone Android app ----------
+async function registerPush(env, user, body) {
+  const token = String((body && body.token) || "").trim();
+  if (!token || token.length < 20 || token.length > 4096) return fail("bad_token");
+  const platform = String((body && body.platform) || "android").slice(0, 16);
+  await env.DB.prepare(
+    `INSERT INTO z_push_tokens (token, tg, platform, updated_at) VALUES (?,?,?,?)
+     ON CONFLICT(token) DO UPDATE SET tg=excluded.tg, platform=excluded.platform, updated_at=excluded.updated_at`
+  ).bind(token, user.id, platform, now()).run();
+  return json({ ok: true });
+}
+async function unregisterPush(env, user, body) {
+  const token = String((body && body.token) || "").trim();
+  if (!token) return fail("bad_token");
+  await env.DB.prepare("DELETE FROM z_push_tokens WHERE token=? AND tg=?").bind(token, user.id).run();
+  return json({ ok: true });
+}
+
 async function getRound(env, user, tier, roundId) {
   if (!TIERS.includes(tier)) return fail("bad_tier");
   const acc = await access(env, user.id);
@@ -398,6 +517,7 @@ async function getRound(env, user, tier, roundId) {
     : await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? ORDER BY (status='open') DESC, id DESC LIMIT 1").bind(tier).first();
   if (!r) return json({ ok: true, round: null });
   const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? ORDER BY kickoff,id").bind(r.id).all()).results || [];
+  const endsAt = (ms.length ? Math.max(...ms.map((m) => Number(m.kickoff))) : Number(r.lock_at)) + ROUND_END_AFTER;
   const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE tg=? AND round_id=?").bind(user.id, r.id).all()).results || [];
   const tot = await env.DB.prepare("SELECT guess,points FROM z_totals WHERE tg=? AND round_id=?").bind(user.id, r.id).first();
   const byMatch = Object.fromEntries(picks.map((p) => [p.match_id, p]));
@@ -412,9 +532,10 @@ async function getRound(env, user, tier, roundId) {
   };
   return json({
     ok: true,
-    round: { id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, status: r.status, locked: now() >= r.lock_at, total_goals: settled ? r.total_goals : null },
+    round: { id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, ends_at: endsAt, status: r.status, locked: now() >= r.lock_at, total_goals: settled ? r.total_goals : null },
     matches: await Promise.all(ms.map(async (m) => ({
       id: m.id, home: m.home, away: m.away, home_crest: m.home_crest || null, away_crest: m.away_crest || null, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
+      closes_at: Number(m.kickoff) - MATCH_LOCK_SECONDS, locked: settled || now() >= Number(m.kickoff) - MATCH_LOCK_SECONDS,
       share: await shareOf(m.id),
       points: tier === "vip" && m.ph ? dynPoints(m) : null,
       result: m.hg != null && m.ag != null ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards, scored: !!m.scored } : null,
@@ -431,13 +552,14 @@ function pickOut(p) {
   return { wdl: combo ? null : p.wdl, btts: combo ? null : p.btts, cor: p.cor, car: p.car, dc: p.dc, combo, ex: p.ex_h != null ? { h: p.ex_h, a: p.ex_a } : null, boost: !!p.boost, points: p.points };
 }
 
-async function predict(env, user, b) {
+async function predict(env, user, b, ctx) {
   const m = await env.DB.prepare("SELECT m.*, r.tier, r.lock_at, r.status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(Number(b.match_id)).first();
   if (!m) return fail("match_not_found", 404);
   const acc = await access(env, user.id);
   if (!canPlay(acc, m.tier, env)) return fail("subscription_required", 403);
-  if (!(await env.DB.prepare("SELECT 1 x FROM z_players WHERE tg=?").bind(user.id).first())) return fail("profile_required", 403);
-  if (m.status !== "open" || now() >= m.lock_at) return fail("round_locked", 403);
+  const prof = await env.DB.prepare("SELECT name FROM z_players WHERE tg=?").bind(user.id).first();
+  if (!prof) return fail("profile_required", 403);
+  if (m.status !== "open" || now() >= Number(m.kickoff) - MATCH_LOCK_SECONDS) return fail("round_locked", 403);
   const oneOf = (v, set) => (v == null ? null : set.includes(v) ? v : false);
   let wdl = oneOf(b.wdl, ["1", "X", "2"]), btts = oneOf(b.btts, ["y", "n"]), cor = oneOf(b.cor, ["o", "u"]), car = oneOf(b.car, ["o", "u"]), dc = oneOf(b.dc, ["1X", "12", "X2"]), combo = oneOf(b.combo, ["1Y", "XY", "2Y"]);
   if ([wdl, btts, cor, car, dc, combo].includes(false)) return fail("bad_pick");
@@ -470,6 +592,12 @@ async function predict(env, user, b) {
        ex_h=excluded.ex_h,ex_a=excluded.ex_a,boost=excluded.boost,saved_at=excluded.saved_at`
   ).bind(user.id, m.id, m.round_id, wdl, btts, cor, car, dc, combo, exh, exa, boost, now()).run();
   if (!existed) await addXp(env, user.id, XP.save);
+  emitWebhook(env, ctx, "pick.saved", {
+    player: { tg: String(user.id), name: prof.name },
+    round: { id: m.round_id, tier: m.tier },
+    match: { id: m.id, home: m.home, away: m.away, kickoff: m.kickoff },
+    pick: { wdl, btts, cor, car, dc, combo, exact: exh != null ? { home: exh, away: exa } : null, boost: !!boost },
+  }, { channels: ["player:" + user.id] });
   return json({ ok: true });
 }
 
@@ -498,7 +626,11 @@ async function publicPlayer(env, key) {
   const got = new Set(((await env.DB.prepare("SELECT ach FROM z_ach WHERE tg=?").bind(p.tg).all()).results || []).map((r) => r.ach));
   const frames = ((await env.DB.prepare("SELECT frame FROM z_awards WHERE tg=?").bind(p.tg).all()).results || []).map((r) => r.frame);
   const achievements = Object.entries(ACHIEVEMENTS).map(([id, a]) => ({ id, name: a.name, unlocked: got.has(id) }));
-  return json({ ok: true, name: p.name, emblem: p.emblem, frame: p.frame, level: level.level, xp: level.xp, achievements, frames });
+  // عدّاد الألقاب + الإطار الذهبي، محسوبين من الجولات المعتمدة (لا يُخزّنان)
+  const titles = await titleStats(env, p.tg);
+  const titleFrame = titleFrameOn(titles) ? TITLE_FRAME : null;
+  const allFrames = titleFrame ? [...new Set([...frames, titleFrame])] : frames;
+  return json({ ok: true, name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, level: level.level, xp: level.xp, achievements, frames: allFrames, titles });
 }
 
 async function ranking(env, user, tier, roundId) {
@@ -506,7 +638,7 @@ async function ranking(env, user, tier, roundId) {
   const r = roundId
     ? await env.DB.prepare("SELECT * FROM z_rounds WHERE id=? AND tier=?").bind(roundId, tier).first()
     : await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? ORDER BY id DESC LIMIT 1").bind(tier).first();
-  if (!r) return json({ ok: true, round_id: null, rows: [] });
+  if (!r) return json({ ok: true, round_id: null, players: 0, entry_fee: ENTRY_FEE, pool: 0, prizes: PRIZE_SPLIT.map(() => 0), rows: [] });
   const q = await env.DB.prepare(
     `SELECT p.tg, p.name, p.name_key, p.emblem, p.frame,
        COALESCE((SELECT xp FROM z_xp WHERE tg=p.tg),0) AS xp,
@@ -516,8 +648,106 @@ async function ranking(env, user, tier, roundId) {
      ORDER BY pts DESC, p.name LIMIT 100`
   ).bind(r.id).all();
   const admins = adminIds(env);
-  const rows = (q.results || []).map((x, i) => ({ rank: i + 1, key: x.name_key, name: x.name, emblem: x.emblem, frame: x.frame, points: x.pts, me: x.tg === user.id, level: levelOf(x.xp, admins.has(x.tg)).level }));
-  return json({ ok: true, round_id: r.id, status: r.status, rows });
+  const tstats = await titleStatsMany(env, (q.results || []).map((x) => x.tg));
+  const rows = (q.results || []).map((x, i) => ({ rank: i + 1, key: x.name_key, name: x.name, emblem: x.emblem, frame: x.frame || (titleFrameOn(tstats.get(String(x.tg))) ? TITLE_FRAME : null), points: x.pts, me: x.tg === user.id, level: levelOf(x.xp, admins.has(x.tg)).level }));
+  // prize pool follows the real number of participants in this round: 250 SYP each,
+  // 40% / 25% / 15% to the top three, the remaining 20% stays with the competition.
+  const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
+  const players = cnt ? Number(cnt.n) : 0;
+  const pool = players * ENTRY_FEE;
+  const prizes = PRIZE_SPLIT.map((p) => Math.round(pool * p));
+  return json({ ok: true, round_id: r.id, status: r.status, players, entry_fee: ENTRY_FEE, pool, prizes, rows });
+}
+
+// ---------- hall of champions ----------
+// One row per settled round with its top three, so the app keeps a permanent history of winners.
+async function champions(env, user, limit) {
+  const lim = Math.min(24, Math.max(1, Number(limit) || 12));
+  const rs = (await env.DB.prepare("SELECT id, tier, title, total_goals FROM z_rounds WHERE status='settled' ORDER BY id DESC LIMIT ?").bind(lim).all()).results || [];
+  const rounds = [];
+  for (const r of rs) {
+    const top = ((await env.DB.prepare(
+      `SELECT pl.tg, pl.name, pl.name_key, pl.emblem,
+         COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=pl.tg AND round_id=?1),0)
+         + COALESCE((SELECT points FROM z_totals WHERE tg=pl.tg AND round_id=?1),0) AS pts
+       FROM z_players pl
+       WHERE pl.tg IN (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)
+       ORDER BY pts DESC, pl.name LIMIT 3`
+    ).bind(r.id).all()).results || []).map((x, i) => ({
+      rank: i + 1, name: x.name || "لاعب", key: x.name_key || null, emblem: x.emblem, points: Number(x.pts) || 0, me: x.tg === user.id,
+    }));
+    if (!top.length) continue;
+    const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
+    const players = c ? Number(c.n) : 0;
+    const pool = players * ENTRY_FEE;
+    rounds.push({ id: r.id, tier: r.tier, title: r.title, total_goals: r.total_goals, players, pool, prizes: PRIZE_SPLIT.map((p) => Math.round(pool * p)), top });
+  }
+  return json({ ok: true, rounds });
+}
+
+// ---------- title counter (عدّاد الألقاب) ----------
+// Titles, podium finishes and settled rounds played, computed from the same standings the hall of
+// champions uses (picks + total-goals bonus, ties broken by name). Open rounds are never counted
+// and nothing is stored: the numbers and the golden frame follow the data on every request.
+const TITLE_FRAME = "gold";
+const TITLE_FRAME_TITLES = 3;
+const titleFrameOn = (s) => !!s && (Number(s.titles) || 0) >= TITLE_FRAME_TITLES;
+async function titleStatsMany(env, tgs) {
+  const out = new Map();
+  for (const tg of tgs || []) out.set(String(tg), { titles: 0, podiums: 0, played: 0 });
+  if (!out.size) return out;
+  const rows = (await env.DB.prepare(
+    `SELECT p.round_id AS rid, p.tg AS tg,
+       COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=p.tg AND round_id=p.round_id),0)
+       + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=p.round_id),0) AS pts,
+       COALESCE(pl.name,'') AS pname
+     FROM (SELECT DISTINCT round_id, tg FROM z_picks UNION SELECT DISTINCT round_id, tg FROM z_totals) p
+     JOIN z_rounds r ON r.id=p.round_id AND r.status='settled'
+     LEFT JOIN z_players pl ON pl.tg=p.tg
+     ORDER BY p.round_id, pts DESC, pname`
+  ).all()).results || [];
+  let rid = null, pos = 0;
+  for (const x of rows) {
+    if (x.rid !== rid) { rid = x.rid; pos = 0; }
+    pos++;
+    const s = out.get(String(x.tg));
+    if (!s) continue; // only players that took part in this round are ranked here
+    s.played++;
+    if (pos <= 3) s.podiums++;
+    if (pos === 1) s.titles++;
+  }
+  return out;
+}
+async function titleStats(env, tg) {
+  return (await titleStatsMany(env, [tg])).get(String(tg)) || { titles: 0, podiums: 0, played: 0 };
+}
+
+// ---------- rank / classes ----------
+async function rankMe(env, user) {
+  const s = seasonId();
+  const row = await env.DB.prepare("SELECT rp FROM z_ranks WHERE tg=? AND season=?").bind(user.id, s).first();
+  const rp = row ? Number(row.rp) : 0;
+  const info = rankForRp(rp);
+  // position in season leaderboard
+  const pos = await env.DB.prepare("SELECT COUNT(*) AS n FROM z_ranks WHERE season=? AND rp > ?").bind(s, rp).first();
+  const rankPosition = (pos ? Number(pos.n) : 0) + 1;
+  return json({ ok: true, season: s, rank: info, position: rankPosition });
+}
+async function rankLeaderboard(env, user, limit) {
+  const s = seasonId();
+  const lim = Math.min(100, Math.max(1, Number(limit) || 50));
+  const rows = (await env.DB.prepare(
+    `SELECT r.tg, r.rp, p.name, p.emblem, p.frame FROM z_ranks r LEFT JOIN z_players p ON p.tg=r.tg WHERE r.season=? ORDER BY r.rp DESC, r.updated_at ASC LIMIT ?`
+  ).bind(s, lim).all()).results || [];
+  const admins = adminIds(env);
+  const xpRows = await env.DB.prepare("SELECT tg,xp FROM z_xp").all();
+  const xpMap = Object.fromEntries((xpRows.results || []).map((x) => [x.tg, x.xp]));
+  const out = rows.map((x, i) => ({
+    rank: i + 1, key: x.name ? x.name : x.tg, name: x.name || "لاعب", emblem: x.emblem, frame: x.frame,
+    rp: Number(x.rp), tier: rankForRp(Number(x.rp)).name, me: x.tg === user.id,
+    level: levelOf(xpMap[x.tg] || 0, admins.has(x.tg)).level,
+  }));
+  return json({ ok: true, season: s, rows: out });
 }
 
 // ---------- admin ----------
@@ -559,7 +789,7 @@ async function scoreMatch(env, tier, m) {
 }
 
 // Save and score one match on its own, without waiting for the rest of the round.
-async function adminResult(env, b) {
+async function adminResult(env, b, ctx) {
   const m = await env.DB.prepare("SELECT m.*, r.tier, r.status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(Number(b.match_id)).first();
   if (!m) return fail("match_not_found", 404);
   if (m.status === "settled") return fail("already_settled", 409);
@@ -571,10 +801,18 @@ async function adminResult(env, b) {
     .bind(hg, ag, corners, cards, m.id).run();
   const out = await scoreMatch(env, m.tier, { ...m, hg, ag, corners, cards });
   const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM z_matches WHERE round_id=? AND (hg IS NULL OR ag IS NULL)").bind(m.round_id).first();
-  return json({ ok: true, match_id: m.id, scored: out.picks, pending: left ? left.n : 0 });
+  const pending = left ? left.n : 0;
+  // the last missing result closes the round right here, so the total-goals
+  // points go out without waiting for the cron or the settle button
+  let fin = null;
+  if (!pending) {
+    const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=? AND status='open'").bind(m.round_id).first();
+    if (r) fin = await finalizeRound(env, r, ctx);
+  }
+  return json({ ok: true, match_id: m.id, scored: out.picks, pending, ...(fin && fin.settled ? { settled: true, total_goals: fin.total_goals } : {}) });
 }
 
-async function adminSettle(env, b) {
+async function adminSettle(env, b, ctx) {
   const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=?").bind(Number(b.round_id)).first();
   if (!r) return fail("round_not_found", 404);
   if (r.status === "settled") return fail("already_settled", 409);
@@ -587,12 +825,12 @@ async function adminSettle(env, b) {
     await env.DB.prepare("UPDATE z_matches SET hg=?, ag=?, corners=?, cards=? WHERE id=? AND round_id=?")
       .bind(hg, ag, corners, cards, x.match_id, r.id).run();
   }
-  return json(await finalizeRound(env, r));
+  return json(await finalizeRound(env, r, ctx));
 }
 
 // Scores every match that already has a result and settles the round once none is missing.
 // Shared by the admin save button and the automatic provider sync.
-async function finalizeRound(env, r) {
+async function finalizeRound(env, r, ctx) {
   const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=?").bind(r.id).all()).results || [];
   let scored = 0;
   for (const m of ms) {
@@ -622,6 +860,23 @@ async function finalizeRound(env, r) {
     await addXp(env, tg, gain);
   }
   for (const tg of tgs) await checkAchievements(env, tg);
+  // leaderboard (used for webhook + rank points)
+  const board = (await env.DB.prepare(
+    `SELECT p.tg, pl.name, COALESCE(SUM(p.points),0) + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=?1),0) AS points
+       FROM z_picks p LEFT JOIN z_players pl ON pl.tg=p.tg WHERE p.round_id=?1 GROUP BY p.tg ORDER BY points DESC`
+  ).bind(r.id).all()).results || [];
+  // Rank points: participation + top-3 placement (does not touch weekly ranking)
+  try {
+    for (const tg of tgs) await addRp(env, tg, 5);
+    if (board.length) { await addRp(env, String(board[0].tg), 30); if (board[1]) await addRp(env, String(board[1].tg), 20); if (board[2]) await addRp(env, String(board[2].tg), 10); }
+  } catch (e) { /* rank is best-effort */ }
+  // One settlement event per round: eventId makes a repeated settle a no-op in Svix.
+  await emitWebhook(env, ctx, "round.settled", {
+    round: { id: r.id, tier: r.tier, title: r.title, total_goals: total },
+    matches: ms.length,
+    players: tgs.length,
+    results: board.map((x) => ({ tg: String(x.tg), name: x.name, points: x.points })),
+  }, { eventId: "zingo-round-" + r.id + "-settled", channels: ["round:" + r.id] });
   return { ok: true, settled: true, total_goals: total, scored };
 }
 
@@ -706,7 +961,7 @@ async function adminFixtures(env, q) {
   }
   return json({ ok: true, matches: out });
 }
-async function adminFetchResults(env, q) {
+async function adminFetchResults(env, q, ctx) {
   const rows = (await env.DB.prepare("SELECT id,ext_id FROM z_matches WHERE round_id=? AND ext_id IS NOT NULL ORDER BY id").bind(Number(q.get("round_id"))).all()).results || [];
   if (!rows.length) return json({ ok: true, results: [] });
   const results = [];
@@ -728,7 +983,14 @@ async function adminFetchResults(env, q) {
     await env.DB.prepare("UPDATE z_matches SET hg=?, ag=? WHERE id=?").bind(res.hg, res.ag, m.id).run();
     await scoreMatch(env, rnd.tier, { ...m, hg: res.hg, ag: res.ag });
   }
-  return json({ ok: true, results });
+  // a round whose last result just arrived is settled now (total-goals points included)
+  const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM z_matches WHERE round_id=? AND (hg IS NULL OR ag IS NULL)").bind(Number(q.get("round_id"))).first();
+  let fin = null;
+  if (left && left.n === 0) {
+    const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=? AND status='open'").bind(Number(q.get("round_id"))).first();
+    if (r) fin = await finalizeRound(env, r, ctx);
+  }
+  return json({ ok: true, results, ...(fin && fin.settled ? { settled: true, total_goals: fin.total_goals } : {}) });
 }
 
 // ---------- router ----------
@@ -804,11 +1066,17 @@ async function autoResults(env, { force = false, limit = 8 } = {}) {
     filled++;
   }
   const settled = [];
-  for (const rid of touched) {
-    const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=? AND status='open'").bind(rid).first();
-    if (!r) continue;
+  // every open round with all its results, even one filled from another path,
+  // gets its total-goals points here
+  const ready = (await env.DB.prepare(
+    `SELECT r.* FROM z_rounds r WHERE r.status='open'
+       AND (SELECT COUNT(*) FROM z_matches m WHERE m.round_id=r.id) > 0
+       AND NOT EXISTS (SELECT 1 FROM z_matches m WHERE m.round_id=r.id AND (m.hg IS NULL OR m.ag IS NULL))
+       LIMIT 5`
+  ).all()).results || [];
+  for (const r of ready) {
     const out = await finalizeRound(env, r);
-    if (out.settled) settled.push(rid);
+    if (out.settled && !settled.includes(r.id)) settled.push(r.id);
   }
   await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('auto_results',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
     .bind(JSON.stringify({ at: now(), checked, filled, settled, error })).run().catch(() => {});
@@ -894,6 +1162,10 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/tg-webhook") return handleTelegram(request, env);
+    // Preflight for the standalone app (session header + JSON body); the bot and the Mini App never send it.
+    if (request.method === "OPTIONS" && url.pathname.startsWith("/api/")) {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     if (url.pathname === "/api/health") {
       // bot ids (digits before ":") are public; they let you compare with the bot you open the app from
@@ -918,11 +1190,19 @@ export default {
       }
       return json({
         ok: true, auth: ids.length > 0, football: Boolean(env.FOOTBALL_DATA_ORG_TOKEN),
-        highlightly: Boolean(env.HIGHLIGHTLY_KEY), fixtures, last_sync: lastSync, sync, lineup, bot_ids: ids,
+        highlightly: Boolean(env.HIGHLIGHTLY_KEY), webhooks: Boolean(env.SVIX_API_KEY), fixtures, last_sync: lastSync, sync, lineup, bot_ids: ids,
       });
     }
     try {
       await ensureSchema(env);
+      // Standalone app session: create (or resume) a device account. No Telegram needed.
+      if (url.pathname === "/api/auth/device") {
+        if (request.method !== "POST") return fail("method", 405);
+        const b = await request.json().catch(() => ({}));
+        const resumed = b && b.token ? await verifySession(b.token, env) : null;
+        const id = resumed || ("web:" + crypto.randomUUID());
+        return json({ ok: true, id, token: await signSession(id, env) });
+      }
       const user = await authUser(request, env);
       if (!user || user.reason) return json({ ok: false, error: "unauthorized", reason: user && user.reason }, 401);
       const post = request.method === "POST";
@@ -939,24 +1219,29 @@ export default {
         case "/api/profile": return post ? saveProfile(env, user, body) : fail("method", 405);
         case "/api/consent": return post ? acceptConsent(env, user, body) : fail("method", 405);
         case "/api/round": return getRound(env, user, q.get("tier") || "free", Number(q.get("id")) || 0);
-        case "/api/predict": return post ? predict(env, user, body) : fail("method", 405);
+        case "/api/predict": return post ? predict(env, user, body, ctx) : fail("method", 405);
         case "/api/total": return post ? saveTotal(env, user, body) : fail("method", 405);
         case "/api/ranking": return ranking(env, user, q.get("tier") || "free", Number(q.get("id")) || 0);
+        case "/api/champions": return champions(env, user, q.get("limit"));
+        case "/api/rank": return rankMe(env, user);
+        case "/api/rank/leaderboard": return rankLeaderboard(env, user, q.get("limit"));
         case "/api/player": return publicPlayer(env, q.get("key"));
+        case "/api/push/register": return post ? registerPush(env, user, body) : fail("method", 405);
+        case "/api/push/unregister": return post ? unregisterPush(env, user, body) : fail("method", 405);
       }
       if (url.pathname.startsWith("/api/admin/")) {
         if (!adminIds(env).has(user.id)) return fail("forbidden", 403);
         if (url.pathname === "/api/admin/rounds") return adminRounds(env);
         if (url.pathname === "/api/admin/fixtures") return adminFixtures(env, q);
-        if (url.pathname === "/api/admin/results") return adminFetchResults(env, q);
+        if (url.pathname === "/api/admin/results") return adminFetchResults(env, q, ctx);
         if (url.pathname === "/api/admin/players") return adminPlayers(env, q.get("q"));
         if (url.pathname === "/api/admin/lineup") return handleChallenge(request, env, user, url.pathname, q, body);
         if (url.pathname === "/api/admin/sync") return handleChallenge(request, env, user, url.pathname, q, body);
         if (!post) return fail("method", 405);
         if (url.pathname === "/api/admin/round/delete") return adminDeleteRound(env, body);
         if (url.pathname === "/api/admin/round") return adminRound(env, body);
-        if (url.pathname === "/api/admin/result") return adminResult(env, body);
-        if (url.pathname === "/api/admin/settle") return adminSettle(env, body);
+        if (url.pathname === "/api/admin/result") return adminResult(env, body, ctx);
+        if (url.pathname === "/api/admin/settle") return adminSettle(env, body, ctx);
         if (url.pathname === "/api/admin/grant") return adminGrant(env, body);
       }
       return fail("not_found", 404);
