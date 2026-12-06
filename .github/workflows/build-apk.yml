@@ -34,7 +34,9 @@ jobs:
           java-version: "17"
 
       - name: Accept SDK licenses
-        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+        run: |
+          printf 'y\n%.0s' $(seq 1 50) > /tmp/sdk-licenses.txt
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses --sdk_root="$ANDROID_HOME" < /tmp/sdk-licenses.txt || true
 
       - name: Install dependencies
         run: npm install
@@ -46,7 +48,7 @@ jobs:
         run: chmod +x android/gradlew
 
       - name: Build APK (assembleDebug)
-        run: ./android/gradlew assembleDebug --no-daemon
+        run: cd android && ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
