@@ -36,7 +36,9 @@ jobs:
       - name: Accept SDK licenses
         run: |
           printf 'y\n%.0s' $(seq 1 50) > /tmp/sdk-licenses.txt
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses --sdk_root="$ANDROID_HOME" < /tmp/sdk-licenses.txt || true
+          script -q -c '$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses --sdk_root="$ANDROID_HOME"' /dev/null < /tmp/sdk-licenses.txt > /tmp/sdk.log 2>&1 || true
+          echo "=== license accept done ==="
+          grep -i "not accepted\|accepted\|licenses" /tmp/sdk.log | tail -5 || true
 
       - name: Install dependencies
         run: npm install
@@ -48,7 +50,14 @@ jobs:
         run: chmod +x android/gradlew
 
       - name: Build APK (assembleDebug)
-        run: cd android && ./gradlew assembleDebug --no-daemon
+        run: |
+          cd android
+          ./gradlew assembleDebug --no-daemon > /tmp/gradle.log 2>&1
+          rc=$?
+          echo "=== GRADLE EXIT: $rc ==="
+          echo "=== LAST 50 LINES ==="
+          tail -n 50 /tmp/gradle.log
+          exit $rc
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
