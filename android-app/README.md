@@ -65,6 +65,27 @@ node scripts/make-assets.mjs   # يحتاج sharp (مثبّت في مشروع ا
 npx cap sync android
 ```
 
+## إشعارات FCM (Firebase Cloud Messaging)
+
+1. أنشئ مشروعاً في Firebase Console → Add app (Android)، Package name: **`com.zingopro.competition`**.
+2. حمّل `google-services.json` وضعه **بالضبط** في:
+   `android-app/android/app/google-services.json`
+   (الـ build.gradle يكتشفه تلقائياً ويطبّق `com.google.gms.google-services`؛ إذا لم يوجد، البناء ينجح لكن الإشعارات won't work.)
+3. في Firebase → Project settings → Cloud Messaging، فعّل **FCM API (V1)** وأنشئ **Service Account** (JSON) — نحتاجه لاحقاً لإرسال الإشعارات من الـ Worker (اختياري، للإرسال من الخادم).
+4. Build.gradle:
+   - project-level: `classpath 'com.google.gms:google-services:4.5.0'` (موجود)
+   - app-level: الـ plugin يُطبَّق تلقائياً عند وجود `google-services.json`
+   - التبعية `@capacitor/push-notifications` (أضيفت) تجلب `firebase-messaging`.
+5. الأذونات: `POST_NOTIFICATIONS` مضاف في `AndroidManifest.xml` (Android 13+).
+6. Token: عند فتح التطبيق/تسجيل الدخول، `PushNotifications.register()` يُنتج توكن، ويُرسل إلى `POST /api/push/register` (معرّف بجلسة الجهاز) ويُحفظ في D1 (`z_push_tokens`).
+7. سلوك الاستقبال:
+   - تطبيق مغلق/في الخلفية: النظام (FCM) يعرض الإشعار في شريط الإشعارات تلقائياً.
+   - تطبيق مفتوح: `pushNotificationReceived` يعرض Toast داخل التطبيق.
+   - ضغط الإشعار: `pushNotificationActionPerformed` ينقلك إلى التبويب (matches/ranking/champions/me).
+
+### إرسال إشعار تجريبي
+من Firebase Console → Cloud Messaging → Send test message، أدخل توكن الجهاز (يظهر في logcat/Android Studio) — يجب أن يصل حتى لو كان التطبيق مغلقاً.
+
 ## ما تبقّى (معروف ومو مخفي)
 1. **الإشعارات الفورية الحقيقية (FCM)**: الموجود الآن إشعارات محلية + تنبيهات داخل التطبيق.
    الدفع الحقيقي لما يكون التطبيق مسكّر يحتاج مشروع Firebase و`google-services.json`، وبعدها
