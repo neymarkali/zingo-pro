@@ -20,6 +20,57 @@ const S = {
   stale: false,
   pending: {},   // matchId -> {wdl, btts, combo} before the save round-trips
   totalGuess: "",
+  localFrame: (function(){ try { return localStorage.getItem("zingo.localFrame") || ""; } catch { return ""; } })(),
+};
+
+/* ---------- emblems (24 club crests) ---------- */
+const CLUBS = [
+ {n:'ريال مدريد',logo:'https://crests.football-data.org/86.png'},
+ {n:'برشلونة',logo:'https://crests.football-data.org/81.png'},
+ {n:'مانشستر يونايتد',logo:'https://crests.football-data.org/66.png'},
+ {n:'مانشستر سيتي',logo:'https://crests.football-data.org/65.png'},
+ {n:'ليفربول',logo:'https://crests.football-data.org/64.png'},
+ {n:'تشيلسي',logo:'https://crests.football-data.org/61.png'},
+ {n:'آرسنال',logo:'https://crests.football-data.org/57.png'},
+ {n:'توتنهام',logo:'https://crests.football-data.org/73.png'},
+ {n:'أتلتيكو مدريد',logo:'https://crests.football-data.org/78.png'},
+ {n:'إنتر ميلان',logo:'https://crests.football-data.org/108.png'},
+ {n:'يوفنتوس',logo:'https://crests.football-data.org/109.png'},
+ {n:'نابولي',logo:'https://crests.football-data.org/113.png'},
+ {n:'إيه سي ميلان',logo:'https://crests.football-data.org/98.png'},
+ {n:'أتالانتا',logo:'https://crests.football-data.org/102.png'},
+ {n:'لاتسيو',logo:'https://crests.football-data.org/110.png'},
+ {n:'بايرن ميونخ',logo:'https://crests.football-data.org/5.png'},
+ {n:'بوروسيا دورتموند',logo:'https://crests.football-data.org/4.png'},
+ {n:'باير ليفركوزن',logo:'https://crests.football-data.org/3.png'},
+ {n:'آر بي لايبزيغ',logo:'https://crests.football-data.org/721.png'},
+ {n:'باريس سان جيرمان',logo:'https://crests.football-data.org/524.png'},
+ {n:'أياكس',logo:'https://crests.football-data.org/678.png'},
+ {n:'بنفيكا',logo:'https://crests.football-data.org/1903.png'},
+ {n:'بورتو',logo:'https://crests.football-data.org/503.png'},
+ {n:'آيندهوفن',logo:'https://crests.football-data.org/674.png'}
+];
+
+/* ---------- local frames (6 image frames) ---------- */
+const LOCAL_FRAMES = [
+ {id:'frame-blue', name:'إطار أزرق', src:'./assets/frames/frame-blue.jpg'},
+ {id:'frame-bronze', name:'إطار برونزي', src:'./assets/frames/frame-bronze.jpg'},
+ {id:'frame-gold', name:'الإطار الذهبي', src:'./assets/frames/frame-gold.jpg'},
+ {id:'frame-crystal', name:'بلّور الجليد', src:'./assets/frames/frame-crystal.jpg'},
+ {id:'frame-crown', name:'تاج الياقوت', src:'./assets/frames/frame-crown.jpg'},
+ {id:'frame-kasi', name:'الكاسي', src:'./assets/frames/frame-kasi.jpg'},
+];
+
+/* ---------- achievements (8) with how-to-earn ---------- */
+const ACH_INFO = {
+  first:     { icon:'★', how:'احفظ توقعاً واحداً' },
+  correct10: { icon:'✔', how:'10 توقعات صحيحة بالمجمل' },
+  streak7:   { icon:'⚡', how:'7 توقعات صحيحة متتالية' },
+  fullWeek:  { icon:'◆', how:'توقع كل مباريات أسبوع و80% صحيحة' },
+  rank1x2:   { icon:'♛', how:'المركز الأول بالترتيب الأسبوعي مرتين' },
+  exact3:    { icon:'✦', how:'3 نتائج دقيقة صحيحة' },
+  weeks10:   { icon:'❖', how:'10 أسابيع متتالية مع نقطة كل أسبوع' },
+  legend:    { icon:'✺', how:'3 مرات first أو 500 نقطة + 4 مرات top5' },
 };
 
 /* ---------- notifications: local notifications when packaged, in-app toast otherwise ---------- */
@@ -394,20 +445,51 @@ function renderChampions(screen) {
   }
 }
 
+function avatarNode(p, size) {
+  const wrap = el("div", "avatar-wrap");
+  const av = el("span", "avatar" + (p && p.frame === "gold" ? " gold" : ""), (p && p.name ? p.name : "?").slice(0, 2));
+  // emblem (club crest) as background image
+  const embIdx = (p && typeof p.emblem === "number") ? p.emblem : 0;
+  const crest = CLUBS[embIdx] ? CLUBS[embIdx].logo : "";
+  if (crest) {
+    av.style.backgroundImage = "url(" + crest + ")";
+    av.style.backgroundSize = "cover";
+    av.style.backgroundPosition = "center";
+    av.textContent = "";
+  }
+  wrap.append(av);
+  // local frame overlay
+  if (S.localFrame) {
+    const fr = LOCAL_FRAMES.find((f) => f.id === S.localFrame);
+    if (fr) {
+      const img = el("img", "frame-overlay");
+      img.src = fr.src;
+      img.alt = fr.name;
+      wrap.append(img);
+    }
+  }
+  return wrap;
+}
+
 function renderMe(screen) {
   const me = S.me || {};
   const p = me.player || {};
   const t = me.titles || { titles: 0, podiums: 0, played: 0 };
+  const lvl = (me.level && me.level.level) || 1;
+  const xp = (me.level && me.level.xp) || 0;
+
+  // profile card
   const card = el("div", "card");
   const row = el("div", "rank-row me");
-  row.append(el("span", "avatar" + (p.frame === "gold" ? " gold" : ""), (p.name || "?").slice(0, 2)));
+  row.append(avatarNode(p));
   const box = el("span", "nm");
   box.append(el("div", null, p.name || "بلا اسم"));
-  box.append(el("div", "small muted", "المستوى " + ((me.level && me.level.level) || 1) + " · " + ((me.level && me.level.xp) || 0) + " XP"));
+  box.append(el("div", "small muted", "المستوى " + lvl + " · " + xp + " XP"));
+  if (me.rank) box.append(el("div", "small muted", "الرتبة: " + me.rank));
   row.append(box);
   card.append(row);
-  screen.append(card);
 
+  // stats
   const stats = el("div", "card");
   const sr = el("div", "row");
   [["ألقاب", t.titles], ["منصة", t.podiums], ["جولات", t.played]].forEach(([k, v]) => {
@@ -418,8 +500,10 @@ function renderMe(screen) {
     sr.append(b);
   });
   stats.append(sr);
+  screen.append(card);
   screen.append(stats);
 
+  // name edit
   const form = el("div", "card");
   form.append(el("div", "small muted", "تغيير الاسم"));
   const f = el("div", "total");
@@ -441,6 +525,73 @@ function renderMe(screen) {
   f.append(inp, btn);
   form.append(f);
   screen.append(form);
+
+  // emblem picker
+  const embCard = el("div", "card");
+  embCard.append(el("div", "section-title", "اختيار صورة (شعار)"));
+  const embGrid = el("div", "pick-grid");
+  CLUBS.forEach((c, i) => {
+    const b = el("button", "pick-item" + (i === (p.emblem || 0) ? " on" : ""));
+    const img = el("img", "pick-img");
+    img.src = c.logo; img.alt = c.n; img.loading = "lazy";
+    b.append(img);
+    b.title = c.n;
+    b.onclick = async () => {
+      try {
+        S.me = await api.profile({ emblem: i });
+        store.set("me", S.me);
+        toast("تحدّثت الصورة ✅");
+        render();
+      } catch (e) { toast(errorText(e)); }
+    };
+    embGrid.append(b);
+  });
+  embCard.append(embGrid);
+  screen.append(embCard);
+
+  // local frame picker
+  const frCard = el("div", "card");
+  frCard.append(el("div", "section-title", "إطار (محلي)"));
+  frCard.append(el("div", "small muted", "إطارات صور — تُحفظ على الجهاز."));
+  const frGrid = el("div", "pick-grid");
+  // option: none
+  const noneBtn = el("button", "pick-item" + (S.localFrame === "" ? " on" : ""), "بدون");
+  noneBtn.onclick = () => { S.localFrame = ""; try { localStorage.setItem("zingo.localFrame", ""); } catch {} render(); };
+  frGrid.append(noneBtn);
+  LOCAL_FRAMES.forEach((fr) => {
+    const b = el("button", "pick-item" + (S.localFrame === fr.id ? " on" : ""));
+    const img = el("img", "pick-img");
+    img.src = fr.src; img.alt = fr.name;
+    b.append(img);
+    b.title = fr.name;
+    b.onclick = () => { S.localFrame = fr.id; try { localStorage.setItem("zingo.localFrame", fr.id); } catch {} toast(fr.name + " ✅"); render(); };
+    frGrid.append(b);
+  });
+  frCard.append(frGrid);
+  screen.append(frCard);
+
+  // achievements
+  const achCard = el("div", "card");
+  const achs = (me.achievements && me.achievements.length) ? me.achievements : [];
+  const got = achs.filter((a) => a.unlocked).length;
+  achCard.append(el("div", "section-title", "الإنجازات (" + got + " / " + achs.length + ")"));
+  const achGrid = el("div", "ach-grid");
+  achs.forEach((a) => {
+    const info = ACH_INFO[a.id] || { icon: "★", how: "" };
+    const cell = el("div", "ach-cell" + (a.unlocked ? " on" : ""));
+    cell.append(el("div", "ach-icon", info.icon));
+    cell.append(el("div", "ach-name", a.name));
+    const prog = Math.round((a.progress || 0) * 100);
+    const bar = el("div", "ach-bar");
+    const fill = el("div", "ach-fill");
+    fill.style.width = prog + "%";
+    bar.append(fill);
+    cell.append(bar);
+    cell.append(el("div", "ach-how", info.how));
+    achGrid.append(cell);
+  });
+  achCard.append(achGrid);
+  screen.append(achCard);
 
   const out = el("div", "card");
   out.append(el("div", "muted small", "هاد الحساب مستقل على هذا الجهاز. حساب الميني آب على تلغرام منفصل وما بيتغيّر من هون."));
