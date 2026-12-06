@@ -1,5 +1,5 @@
 /* ZINGO standalone app — screens and state. No Telegram objects are touched here. */
-import { ApiError, api, errorText, load, store } from "./api.js";
+import { ApiError, adoptToken, api, errorText, load, store, storedId } from "./api.js";
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -593,9 +593,60 @@ function renderMe(screen) {
   achCard.append(achGrid);
   screen.append(achCard);
 
-  const out = el("div", "card");
-  out.append(el("div", "muted small", "هاد الحساب مستقل على هذا الجهاز. حساب الميني آب على تلغرام منفصل وما بيتغيّر من هون."));
-  screen.append(out);
+  // device account: keep the login across updates, and a recovery code for a new install
+  const code = store.token();
+  const acc = el("div", "card");
+  acc.append(el("div", "section-title", "حساب الجهاز"));
+  acc.append(el("div", "small muted", "حسابك محفوظ على هذا الجهاز. لمّا تجي نسخة جديدة من التطبيق ثبّتها فوق القديمة بدون حذف، وبيضل اسمك ونقاطك وإنجازاتك متل ما هي."));
+  acc.append(el("div", "small muted", "معرّف الحساب: " + (storedId() || "—")));
+
+  acc.append(el("div", "small muted", "رمز الاستعادة — احفظه بمكان آمن (لا تشاركه مع حدا، بيوصل لحسابك):"));
+  const codeRow = el("div", "total");
+  const codeInp = el("input");
+  codeInp.value = code;
+  codeInp.readOnly = true;
+  codeInp.style.width = "100%";
+  codeInp.style.direction = "ltr";
+  codeInp.style.fontSize = "11px";
+  codeInp.onclick = () => codeInp.select();
+  const copyBtn = el("button", "btn", "نسخ");
+  copyBtn.onclick = async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(code); ok = true; } catch {}
+    if (!ok) {
+      try { codeInp.select(); codeInp.setSelectionRange(0, code.length); ok = document.execCommand("copy"); } catch {}
+    }
+    toast(ok ? "اننسخ رمز الاستعادة ✅" : "اضغط مطولاً على الرمز لنسخه.");
+  };
+  codeRow.append(codeInp, copyBtn);
+  acc.append(codeRow);
+
+  acc.append(el("div", "small muted", "استعادة حساب على جهاز جديد أو بعد ما تحذف التطبيق — الصق الرمز:"));
+  const rRow = el("div", "total");
+  const rInp = el("input");
+  rInp.type = "text";
+  rInp.placeholder = "web:...";
+  rInp.autocomplete = "off";
+  rInp.style.width = "100%";
+  rInp.style.direction = "ltr";
+  rInp.style.fontSize = "11px";
+  const rBtn = el("button", "btn primary", "استعادة");
+  rBtn.onclick = async () => {
+    rBtn.disabled = true;
+    try {
+      await adoptToken(rInp.value);
+      toast("رجعت لحسابك ✅");
+      setTimeout(() => location.reload(), 700);
+    } catch (e) {
+      toast(errorText(e));
+      rBtn.disabled = false;
+    }
+  };
+  rRow.append(rInp, rBtn);
+  acc.append(rRow);
+
+  acc.append(el("div", "muted small", "حساب الميني آب على تلغرام منفصل وما بيتغيّر من هون."));
+  screen.append(acc);
 }
 
 /* ---------- events ---------- */

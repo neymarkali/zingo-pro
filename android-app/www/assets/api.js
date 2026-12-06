@@ -39,6 +39,35 @@ export const store = {
 
 let sessionPromise = null;
 
+/** The account id inside the saved session token ("web:<uuid>.signature"). */
+export function storedId() {
+  const t = store.token();
+  const i = t.lastIndexOf(".");
+  return i > 0 ? t.slice(0, i) : "";
+}
+
+/** Restores a saved account on this device (new phone / after a reinstall). */
+export async function adoptToken(raw) {
+  const t = String(raw || "").trim();
+  const i = t.lastIndexOf(".");
+  const id = i > 0 ? t.slice(0, i) : "";
+  if (!id || !/^web:[A-Za-z0-9-]{8,64}$/.test(id)) throw new ApiError("bad_recovery_code", 0);
+  let res = null;
+  try {
+    res = await fetch(API_BASE + "/api/auth/device", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: t }),
+    }).then((r) => r.json());
+  } catch {
+    throw new ApiError("offline", 0);
+  }
+  if (!res || !res.ok || res.id !== id || !res.token) throw new ApiError("bad_recovery_code", 0);
+  store.saveToken(t);
+  sessionPromise = null;
+  return id;
+}
+
 /** Creates (or resumes) the standalone account and keeps its token on the device. */
 export function session() {
   if (sessionPromise) return sessionPromise;
@@ -117,6 +146,7 @@ export const ERRORS = {
   offline: "ما في إنترنت — عم نعرض آخر بيانات محفوظة.",
   subscription_required: "هاد القسم بدو اشتراك PRO أو VIP.",
   profile_required: "كمّل اسمك من «حسابي» أول.",
+  bad_recovery_code: "رمز الاستعادة غير صحيح.",
   round_locked: "قفل الوقت — ما عاد ينفع التوقع.",
   empty_pick: "اختَر توقع واحد على الأقل.",
   boost_used: "استعملت البوست بهالجولة.",
