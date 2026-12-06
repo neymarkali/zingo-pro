@@ -1,0 +1,130 @@
+/* ZINGO standalone app — API layer.
+   Same Cloudflare Worker + D1 as the Telegram Mini App, but the account lives on the device:
+   POST /api/auth/device issues a signed session token (X-Session-Token), no Telegram needed. */
+export const API_BASE = "https://patient-frost-753bzingo-pro.leithhasan1999.workers.dev";
+const TOKEN_KEY = "zingo.token";
+const CACHE_PREFIX = "zingo.cache:";
+
+export class ApiError extends Error {
+  constructor(code, status) {
+    super(code || "error");
+    this.code = code || "error";
+    this.status = status || 0;
+  }
+}
+
+export const store = {
+  get(key, fallback = null) {
+    try {
+      const raw = localStorage.getItem(CACHE_PREFIX + key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  },
+  set(key, value) {
+    try {
+      localStorage.setItem(CACHE_PREFIX + key, JSON.stringify({ at: Date.now(), data: value }));
+    } catch {
+      /* storage full or disabled: the app still works online */
+    }
+  },
+  token() {
+    try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; }
+  },
+  saveToken(t) {
+    try { localStorage.setItem(TOKEN_KEY, t); } catch { /* noop */ }
+  },
+};
+
+let sessionPromise = null;
+
+/** Creates (or resumes) the standalone account and keeps its token on the device. */
+export function session() {
+  if (sessionPromise) return sessionPromise;
+  sessionPromise = (async () => {
+    const token = store.token();
+    const res = await fetch(API_BASE + "/api/auth/device", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(token ? { token } : {}),
+    }).then((r) => r.json());
+    if (!res || !res.ok || !res.token) throw new ApiError("session_failed", 0);
+    store.saveToken(res.token);
+    return res;
+  })().catch((e) => {
+    sessionPromise = null;
+    throw e;
+  });
+  return sessionPromise;
+}
+
+async function request(path, { method = "GET", body } = {}) {
+  await session();
+  const headers = { "X-Session-Token": store.token() };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let res;
+  try {
+    res = await fetch(API_BASE + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new ApiError("offline", 0);
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    // an expired or unknown session is simply renewed once
+    if (res.status === 401 && !path.startsWith("/api/auth/")) {
+      store.saveToken("");
+      sessionPromise = null;
+      await session();
+      return request(path, { method, body });
+    }
+    throw new ApiError((data && data.error) || "http_" + res.status, res.status);
+  }
+  return data;
+}
+
+export const api = {
+  me: () => request("/api/me"),
+  round: (tier, id) => request("/api/round?tier=" + encodeURIComponent(tier) + (id ? "&id=" + id : "")),
+  predict: (body) => request("/api/predict", { method: "POST", body }),
+  total: (roundId, guess) => request("/api/total", { method: "POST", body: { round_id: roundId, guess } }),
+  ranking: (tier) => request("/api/ranking?tier=" + encodeURIComponent(tier)),
+  champions: (limit = 8) => request("/api/champions?limit=" + limit),
+  consent: (version) => request("/api/consent", { method: "POST", body: { version } }),
+  profile: (body) => request("/api/profile", { method: "POST", body }),
+};
+
+/** Loads from the network and mirrors the last good answer on the device. */
+export async function load(key, fetcher) {
+  try {
+    const data = await fetcher();
+    store.set(key, data);
+    return { data, stale: false, at: Date.now() };
+  } catch (e) {
+    const cached = store.get(key);
+    if (cached && cached.data) return { data: cached.data, stale: true, at: cached.at, error: e };
+    throw e;
+  }
+}
+
+export const ERRORS = {
+  offline: "ما في إنترنت — عم نعرض آخر بيانات محفوظة.",
+  subscription_required: "هاد القسم بدو اشتراك PRO أو VIP.",
+  profile_required: "كمّل اسمك من «حسابي» أول.",
+  round_locked: "قفل الوقت — ما عاد ينفع التوقع.",
+  empty_pick: "اختَر توقع واحد على الأقل.",
+  boost_used: "استعملت البوست بهالجولة.",
+  name_taken: "الاسم محجوز، جرّب اسم تاني.",
+  name_locked: "غيّرت اسمك قريب — بتقدر تغيّره بعد فترة.",
+  name_forbidden: "هالاسم غير مسموح.",
+  name_too_short: "الاسم قصير كتير (٣ أحرف ع الأقل).",
+  name_too_long: "الاسم طويل كتير (١٦ حرف كحد أقصى).",
+  consent_required: "لازم توافق على الشروط أول.",
+  vip_only: "هالخيار لـ VIP بس.",
+  pro_only: "هالخيار لـ PRO أو VIP.",
+};
+export const errorText = (e) => ERRORS[e && e.code] || "صار خطأ، جرّب كمان مرة.";

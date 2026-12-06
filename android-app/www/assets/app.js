@@ -1,0 +1,430 @@
+/* ZINGO standalone app — screens and state. No Telegram objects are touched here. */
+import { ApiError, api, errorText, load, store } from "./api.js";
+
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+const esc = (s) => String(s == null ? "" : s);
+
+const S = {
+  tier: "free",
+  tab: "matches",
+  me: null,
+  round: null,
+  ranking: null,
+  champions: null,
+  stale: false,
+  pending: {},   // matchId -> {wdl, btts, combo} before the save round-trips
+  totalGuess: "",
+};
+
+/* ---------- notifications: local notifications when packaged, in-app toast otherwise ---------- */
+const Local = typeof window !== "undefined" && window.Capacitor && window.Capacitor.Plugins
+  ? window.Capacitor.Plugins.LocalNotifications
+  : null;
+let notifId = 1;
+async function notify(title, body) {
+  toast(title + " — " + body);
+  if (!Local) return;
+  try {
+    await Local.requestPermissions();
+    await Local.schedule({
+      notifications: [{ id: notifId++, title, body, schedule: { at: new Date(Date.now() + 1200) }, smallIcon: "ic_stat_icon" }],
+    });
+  } catch {
+    /* permission denied: the in-app toast already showed it */
+  }
+}
+async function remindLock(round) {
+  if (!Local || !round || round.locked || round.status !== "open") return;
+  const at = new Date((round.lock_at - 1800) * 1000);
+  if (at.getTime() < Date.now() + 60_000) return;
+  try {
+    await Local.requestPermissions();
+    await Local.schedule({
+      notifications: [{
+        id: 900 + round.id, title: "بعد نص ساعة يقفل التوقع",
+        body: round.title + " — كمّل توقعاتك قبل القفل ⚽",
+        schedule: { at },
+      }],
+    });
+  } catch { /* best effort */ }
+}
+
+let toastTimer = 0;
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+/* ---------- boot screen ---------- */
+let bootDone = false;
+function hideBoot() {
+  if (bootDone) return;
+  bootDone = true;
+  const b = $("#boot");
+  if (!b) return;
+  b.classList.add("out");
+  setTimeout(() => b.remove(), 420);
+}
+setTimeout(hideBoot, 6000); // never let a slow network trap the user on the splash
+
+/* ---------- network badge ---------- */
+function net(on) {
+  const n = $("#net");
+  n.className = "pill net " + (on ? "on" : "off");
+  n.textContent = on ? "متصل" : "بدون إنترنت";
+}
+
+/* ---------- data ---------- */
+async function boot() {
+  try {
+    const me = await api.me();
+    S.me = me;
+    net(true);
+    hideBoot();
+    if (!me.consent_ok || !me.player) { hideBoot(); return showOnboard(me); }
+    $("#tabbar").hidden = false;
+    $("#tiers").hidden = false;
+    $("#onboard").hidden = true;
+    await refresh(true);
+  } catch (e) {
+    net(false);
+    hideBoot();
+    if (e.code === "offline") {
+      const me = store.get("me");
+      if (me && me.data) {
+        S.me = me.data;
+        $("#tabbar").hidden = false;
+        await refresh(true);
+        return;
+      }
+    }
+    toast(errorText(e));
+  }
+}
+
+async function refresh(silent) {
+  if (!silent) net(navigator.onLine);
+  const tasks = [];
+  tasks.push(load("round:" + S.tier, () => api.round(S.tier)).then((r) => { S.round = r.data; if (r.stale) S.stale = true; }));
+  if (S.tab === "ranking" || S.tab === "matches") {
+    tasks.push(load("ranking:" + S.tier, () => api.ranking(S.tier)).then((r) => { S.ranking = r.data; }));
+  }
+  if (S.tab === "champions") {
+    tasks.push(load("champions", () => api.champions(8)).then((r) => { S.champions = r.data; }));
+  }
+  const done = await Promise.allSettled(tasks);
+  const failed = done.find((d) => d.status === "rejected");
+  net(!failed);
+  render();
+  const round = S.round && S.round.round;
+  if (round) {
+    remindLock(round);
+    const seen = store.get("seen-round");
+    if (round.status === "settled" && (!seen || !seen.data || seen.data.id !== round.id)) {
+      store.set("seen-round", { id: round.id });
+      notify("خلصت " + round.title, "مجموع الأهداف: " + (round.total_goals == null ? "—" : round.total_goals) + " · شوف ترتيبك 🏆");
+    }
+  }
+}
+
+/* ---------- onboarding (standalone account, terms gate) ---------- */
+function showOnboard(me) {
+  $("#onboard").hidden = false;
+  $("#tabbar").hidden = true;
+  if (me && me.player && me.player.name) $("#ob-name").value = me.player.name;
+  $("#ob-go").onclick = async () => {
+    const name = $("#ob-name").value.trim();
+    const ok = $("#ob-consent").checked;
+    const err = $("#ob-err");
+    err.hidden = true;
+    if (name.length < 3) { err.textContent = "الاسم ٣ أحرف ع الأقل."; err.hidden = false; return; }
+    if (!ok) { err.textContent = "لازم توافق على الشروط."; err.hidden = false; return; }
+    const btn = $("#ob-go");
+    btn.disabled = true;
+    try {
+      const version = (S.me && S.me.terms_version) || "2026-11-v1";
+      await api.consent(version);
+      S.me = await api.profile({ name });
+      store.set("me", S.me);
+      $("#onboard").hidden = true;
+      $("#tabbar").hidden = false;
+      $("#tiers").hidden = false;
+      await refresh(true);
+    } catch (e) {
+      err.textContent = errorText(e);
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+/* ---------- screens ---------- */
+function render() {
+  const screen = $("#screen");
+  screen.replaceChildren();
+  if (!S.round && !S.ranking && !S.champions) return;
+  if (S.stale) screen.append(el("p", "muted small", "بتشوف آخر نسخة محفوظة — في مشكلة بالاتصال."));
+  if (S.tab === "matches") renderMatches(screen);
+  if (S.tab === "ranking") renderRanking(screen);
+  if (S.tab === "champions") renderChampions(screen);
+  if (S.tab === "me") renderMe(screen);
+}
+
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleString("ar", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
+function renderMatches(screen) {
+  const r = S.round && S.round.round;
+  if (!r) {
+    screen.append(el("div", "empty", "ما في جولة بهالفئة حالياً."));
+    return;
+  }
+  const head = el("div", "card round");
+  const top = el("div", "row");
+  top.append(el("strong", null, r.title));
+  top.append(el("span", "badge " + (r.status === "settled" ? "done" : r.locked ? "live" : ""), r.status === "settled" ? "خلصت" : r.locked ? "مقفلة" : "مفتوحة"));
+  head.append(top);
+  const meta = el("div", "row small muted");
+  meta.append(el("span", null, "تقفل: " + fmtTime(r.lock_at)));
+  if (r.status === "settled") meta.append(el("span", "gold", "مجموع الأهداف: " + (r.total_goals == null ? "—" : r.total_goals)));
+  head.append(meta);
+  screen.append(head);
+
+  const total = el("div", "card");
+  total.append(el("div", "row", ""), el("div", "muted small", "توقع مجموع أهداف الجولة (الأقرب بياخد نقاط)"));
+  const trow = el("div", "total");
+  const inp = el("input");
+  inp.type = "number";
+  inp.inputMode = "numeric";
+  inp.min = "0";
+  inp.max = "99";
+  inp.placeholder = "44";
+  inp.value = S.totalGuess !== "" ? S.totalGuess : (S.round.total && S.round.total.guess != null ? S.round.total.guess : "");
+  inp.oninput = () => { S.totalGuess = inp.value; };
+  const saveT = el("button", "btn primary", S.round.total ? "تعديل التوقع" : "حفظ التوقع");
+  saveT.onclick = async () => {
+    const guess = Number(inp.value);
+    if (!Number.isInteger(guess) || guess < 0 || guess > 99) { toast("اكتب رقم بين 0 و99."); return; }
+    saveT.disabled = true;
+    try {
+      await api.total(r.id, guess);
+      toast("انحفظ توقع مجموع الأهداف ✅");
+      await refresh(true);
+    } catch (e) {
+      toast(errorText(e));
+    } finally { saveT.disabled = false; }
+  };
+  trow.append(inp, saveT);
+  total.append(trow);
+  if (S.round.total && S.round.total.points != null) total.append(el("div", "saved", "نقاطك بالتوقع: " + S.round.total.points));
+  screen.append(total);
+
+  screen.append(el("div", "section-title", "المباريات (" + S.round.matches.length + ")"));
+  for (const m of S.round.matches) screen.append(matchCard(m));
+}
+
+function pickOf(m) {
+  const p = S.pending[m.id] || m.pick || {};
+  return { wdl: p.wdl || null, btts: p.btts || null, combo: p.combo || null };
+}
+
+function matchCard(m) {
+  const card = el("div", "card match");
+  const teams = el("div", "teams");
+  teams.append(el("span", "t home", m.home));
+  if (m.result) teams.append(el("span", "score", m.result.hg + " - " + m.result.ag));
+  else teams.append(el("span", "vs", "vs"));
+  teams.append(el("span", "t away", m.away));
+  card.append(teams);
+
+  const meta = el("div", "meta");
+  meta.append(el("span", null, fmtTime(m.kickoff)));
+  if (m.locked && !m.result) meta.append(el("span", "badge", "مقفلة"));
+  if (m.pick && m.pick.points != null) meta.append(el("span", m.pick.points > 0 ? "gold" : "muted", "نقاطك: " + m.pick.points));
+  card.append(meta);
+
+  const cur = pickOf(m);
+  const locked = m.locked || (S.round.round && S.round.round.status === "settled");
+
+  const wdlRow = el("div", "chips");
+  [["1", m.home], ["X", "تعادل"], ["2", m.away]].forEach(([v, label]) => {
+    const b = el("button", "chip" + (cur.wdl === v && !cur.combo ? " on" : ""), v);
+    b.disabled = locked;
+    b.onclick = () => savePick(m, { wdl: cur.wdl === v ? null : v, btts: cur.btts, combo: null });
+    wdlRow.append(b);
+  });
+  card.append(wdlRow);
+
+  const bttsRow = el("div", "chips sub");
+  [["y", "الهدفين: نعم"], ["n", "الهدفين: لا"]].forEach(([v, label]) => {
+    const b = el("button", "chip" + (cur.btts === v && !cur.combo ? " on" : ""), label);
+    b.disabled = locked;
+    b.onclick = () => savePick(m, { wdl: cur.wdl, btts: cur.btts === v ? null : v, combo: null });
+    bttsRow.append(b);
+  });
+  card.append(bttsRow);
+
+  if (S.tier === "free") {
+    const comboRow = el("div", "chips sub");
+    [["1Y", "1 + هدفين"], ["XY", "تعادل + هدفين"], ["2Y", "2 + هدفين"]].forEach(([v, label]) => {
+      const b = el("button", "chip" + (cur.combo === v ? " on" : ""), label);
+      b.disabled = locked;
+      b.onclick = () => savePick(m, { wdl: null, btts: null, combo: cur.combo === v ? null : v });
+      comboRow.append(b);
+    });
+    card.append(comboRow);
+  }
+  return card;
+}
+
+async function savePick(m, pick) {
+  const was = S.pending[m.id];
+  S.pending[m.id] = pick;
+  render();
+  try {
+    await api.predict({ match_id: m.id, wdl: pick.wdl || null, btts: pick.btts || null, combo: pick.combo || null });
+    m.pick = { ...pick, points: m.pick ? m.pick.points : null };
+    delete S.pending[m.id];
+    toast("انحفظ ✅");
+    render();
+  } catch (e) {
+    if (was) S.pending[m.id] = was; else delete S.pending[m.id];
+    toast(errorText(e));
+    render();
+  }
+}
+
+function renderRanking(screen) {
+  const d = S.ranking;
+  if (!d || !d.rows || !d.rows.length) { screen.append(el("div", "empty", "ما في ترتيب لهالجولة بعد.")); return; }
+  const head = el("div", "card");
+  head.append(el("div", "row", ""));
+  head.firstChild.append(el("strong", null, "ترتيب الجولة"));
+  head.firstChild.append(el("span", "badge", d.players + " مشارك"));
+  screen.append(head);
+  const list = el("div", "card");
+  for (const row of d.rows.slice(0, 50)) {
+    const line = el("div", "rank-row" + (row.me ? " me" : ""));
+    line.append(el("span", "pos", String(row.rank)));
+    const av = el("span", "avatar" + (row.frame === "gold" ? " gold" : ""), (row.name || "?").slice(0, 2));
+    line.append(av);
+    const nm = el("span", "nm", row.name || "لاعب");
+    line.append(nm);
+    line.append(el("span", "pts", String(row.points)));
+    list.append(line);
+  }
+  screen.append(list);
+}
+
+function renderChampions(screen) {
+  const rounds = (S.champions && S.champions.rounds) || [];
+  if (!rounds.length) { screen.append(el("div", "empty", "سجل الأبطال بيتعبّأ بعد أول جولة معتمدة.")); return; }
+  for (const r of rounds) {
+    const card = el("div", "card");
+    const head = el("div", "row");
+    head.append(el("strong", null, r.title));
+    head.append(el("span", "badge", r.players + " مشارك · " + (r.total_goals == null ? "—" : r.total_goals) + " هدف"));
+    card.append(head);
+    const champ = el("div", "champ");
+    for (const w of r.top) {
+      const box = el("div", "w" + (w.rank === 1 ? " first" : ""));
+      box.append(el("div", "small muted", w.rank === 1 ? "🥇" : w.rank === 2 ? "🥈" : "🥉"));
+      box.append(el("div", "n", w.name));
+      box.append(el("div", "p", w.points + " نقطة"));
+      champ.append(box);
+    }
+    card.append(champ);
+    screen.append(card);
+  }
+}
+
+function renderMe(screen) {
+  const me = S.me || {};
+  const p = me.player || {};
+  const t = me.titles || { titles: 0, podiums: 0, played: 0 };
+  const card = el("div", "card");
+  const row = el("div", "rank-row me");
+  row.append(el("span", "avatar" + (p.frame === "gold" ? " gold" : ""), (p.name || "?").slice(0, 2)));
+  const box = el("span", "nm");
+  box.append(el("div", null, p.name || "بلا اسم"));
+  box.append(el("div", "small muted", "المستوى " + ((me.level && me.level.level) || 1) + " · " + ((me.level && me.level.xp) || 0) + " XP"));
+  row.append(box);
+  card.append(row);
+  screen.append(card);
+
+  const stats = el("div", "card");
+  const sr = el("div", "row");
+  [["ألقاب", t.titles], ["منصة", t.podiums], ["جولات", t.played]].forEach(([k, v]) => {
+    const b = el("div", "w");
+    b.style.flex = "1";
+    b.append(el("div", "gold", String(v)));
+    b.append(el("div", "small muted", k));
+    sr.append(b);
+  });
+  stats.append(sr);
+  screen.append(stats);
+
+  const form = el("div", "card");
+  form.append(el("div", "small muted", "تغيير الاسم"));
+  const f = el("div", "total");
+  const inp = el("input");
+  inp.type = "text";
+  inp.maxLength = 16;
+  inp.value = p.name || "";
+  inp.style.width = "100%";
+  const btn = el("button", "btn primary", "حفظ");
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      S.me = await api.profile({ name: inp.value.trim() });
+      store.set("me", S.me);
+      toast("تحدّث الاسم ✅");
+      render();
+    } catch (e) { toast(errorText(e)); } finally { btn.disabled = false; }
+  };
+  f.append(inp, btn);
+  form.append(f);
+  screen.append(form);
+
+  const out = el("div", "card");
+  out.append(el("div", "muted small", "هاد الحساب مستقل على هذا الجهاز. حساب الميني آب على تلغرام منفصل وما بيتغيّر من هون."));
+  screen.append(out);
+}
+
+/* ---------- events ---------- */
+document.querySelectorAll(".tier").forEach((b) => {
+  b.onclick = async () => {
+    document.querySelectorAll(".tier").forEach((x) => x.classList.remove("on"));
+    b.classList.add("on");
+    S.tier = b.dataset.tier;
+    S.round = null;
+    S.ranking = null;
+    S.totalGuess = "";
+    render();
+    await refresh(true);
+  };
+});
+document.querySelectorAll(".tab").forEach((b) => {
+  b.onclick = async () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.remove("on"));
+    b.classList.add("on");
+    S.tab = b.dataset.tab;
+    if (S.tab === "me") { render(); return; }
+    render();
+    await refresh(true);
+  };
+});
+$("#refresh").onclick = () => refresh(false);
+window.addEventListener("online", () => { net(true); refresh(true); });
+window.addEventListener("offline", () => net(false));
+
+boot();
