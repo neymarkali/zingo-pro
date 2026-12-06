@@ -5,7 +5,6 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import com.google.firebase.FirebaseApp;
 
 @CapacitorPlugin(name = "FirebaseGuard")
 public class FirebaseGuardPlugin extends Plugin {
@@ -14,7 +13,11 @@ public class FirebaseGuardPlugin extends Plugin {
     public void available(PluginCall call) {
         boolean ok = false;
         try {
-            ok = FirebaseApp.getApps(getContext()).size() > 0;
+            Class<?> firebaseApp = Class.forName("com.google.firebase.FirebaseApp");
+            Object ctx = getContext();
+            java.lang.reflect.Method getApps = firebaseApp.getMethod("getApps");
+            Object apps = getApps.invoke(null);
+            ok = (apps instanceof java.util.List) && ((java.util.List<?>) apps).size() > 0;
         } catch (Throwable t) {
             ok = false;
         }
