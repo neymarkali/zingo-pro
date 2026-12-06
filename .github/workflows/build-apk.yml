@@ -50,15 +50,7 @@ jobs:
         run: chmod +x android/gradlew
 
       - name: Build APK (assembleDebug)
-        run: |
-          set +e
-          cd android
-          ./gradlew assembleDebug --no-daemon > /tmp/gradle.log 2>&1
-          rc=$?
-          echo "=== GRADLE EXIT: $rc ==="
-          echo "=== LAST 60 LINES ==="
-          tail -n 60 /tmp/gradle.log
-          exit $rc
+        run: cd android && ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
