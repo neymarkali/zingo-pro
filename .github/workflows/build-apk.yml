@@ -51,12 +51,13 @@ jobs:
 
       - name: Build APK (assembleDebug)
         run: |
+          set +e
           cd android
           ./gradlew assembleDebug --no-daemon > /tmp/gradle.log 2>&1
           rc=$?
           echo "=== GRADLE EXIT: $rc ==="
-          echo "=== LAST 50 LINES ==="
-          tail -n 50 /tmp/gradle.log
+          echo "=== LAST 60 LINES ==="
+          tail -n 60 /tmp/gradle.log
           exit $rc
 
       - name: Upload APK artifact
