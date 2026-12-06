@@ -31,7 +31,20 @@ const Push = typeof window !== "undefined" && window.Capacitor && window.Capacit
   : null;
 
 /* ---------- push notifications (FCM) ---------- */
+const FirebaseGuard = (typeof window !== "undefined" && window.Capacitor && window.Capacitor.Plugins)
+  ? window.Capacitor.Plugins.FirebaseGuard
+  : null;
+async function firebaseAvailable() {
+  if (!FirebaseGuard) return false;
+  try {
+    const r = await FirebaseGuard.available();
+    return !!(r && r.value);
+  } catch {
+    return false;
+  }
+}
 async function initPush() {
+  if (!(await firebaseAvailable())) return;
   if (!Push) return;
   try {
     const perm = await Push.requestPermissions();

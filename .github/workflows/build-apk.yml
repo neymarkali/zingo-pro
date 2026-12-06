@@ -49,6 +49,9 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
+      - name: Use stable debug keystore (in-place updates)
+        run: mkdir -p ~/.android && cp debug-keystore ~/.android/debug.keystore
+
       - name: Build APK (assembleDebug)
         run: cd android && ./gradlew assembleDebug --no-daemon
 
