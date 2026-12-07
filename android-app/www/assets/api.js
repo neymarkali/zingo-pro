@@ -34,8 +34,43 @@ export const store = {
   },
   saveToken(t) {
     try { localStorage.setItem(TOKEN_KEY, t); } catch { /* noop */ }
+    if (t) remember(t);
   },
 };
+
+const ACCOUNTS_KEY = "zingo.accounts";
+const idOf = (t) => { const i = String(t || "").lastIndexOf("."); return i > 0 ? t.slice(0, i) : ""; };
+
+/** Remembers every account token seen on this device, so switching back stays possible. */
+export function remember(t) {
+  const id = idOf(t);
+  if (!id) return;
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[id] = t;
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(map));
+  } catch { /* storage full or disabled */ }
+}
+
+/** The accounts saved here, newest first, without the one in use. */
+export function otherAccounts() {
+  try {
+    const map = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || "{}");
+    const cur = storedId();
+    return Object.keys(map).filter((id) => id && id !== cur).map((id) => ({ id, token: map[id] }));
+  } catch {
+    return [];
+  }
+}
+
+/** Switches to another account saved on this device. */
+export function useAccount(token) {
+  if (!idOf(token)) throw new ApiError("bad_recovery_code", 0);
+  store.saveToken(token);
+  sessionPromise = null;
+  return idOf(token);
+}
 
 let sessionPromise = null;
 
@@ -51,7 +86,7 @@ export async function adoptToken(raw) {
   const t = String(raw || "").trim();
   const i = t.lastIndexOf(".");
   const id = i > 0 ? t.slice(0, i) : "";
-  if (!id || !/^web:[A-Za-z0-9-]{8,64}$/.test(id)) throw new ApiError("bad_recovery_code", 0);
+  if (!id || !/^(?:[0-9]{3,20}|web:[A-Za-z0-9-]{8,64})$/.test(id)) throw new ApiError("bad_recovery_code", 0);
   let res = null;
   try {
     res = await fetch(API_BASE + "/api/auth/device", {
@@ -116,6 +151,35 @@ async function request(path, { method = "GET", body } = {}) {
   return data;
 }
 
+async function publicPost(path, body) {
+  let res;
+  try {
+    res = await fetch(API_BASE + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+  } catch {
+    throw new ApiError("offline", 0);
+  }
+  const data = await res.json().catch(() => null);
+  if (!data) throw new ApiError("http_" + res.status, res.status);
+  if (!res.ok || data.ok === false) throw new ApiError(data.error || "http_" + res.status, res.status);
+  return data;
+}
+
+/** Asks the Worker to send a 6-digit code to the Telegram account of this phone. */
+export const phoneStart = (phone) => publicPost("/api/auth/phone/start", { phone });
+
+/** Signs in to the Telegram account behind the number and keeps its session here. */
+export async function phoneLogin(phone, code) {
+  const res = await publicPost("/api/auth/phone/check", { phone, code });
+  if (!res.token || !idOf(res.token)) throw new ApiError("session_failed", 0);
+  store.saveToken(res.token);
+  sessionPromise = null;
+  return res;
+}
+
 export const api = {
   me: () => request("/api/me"),
   round: (tier, id) => request("/api/round?tier=" + encodeURIComponent(tier) + (id ? "&id=" + id : "")),
@@ -147,6 +211,12 @@ export const ERRORS = {
   subscription_required: "هاد القسم بدو اشتراك PRO أو VIP.",
   profile_required: "كمّل اسمك من «حسابي» أول.",
   bad_recovery_code: "رمز الاستعادة غير صحيح.",
+  bad_phone: "رقم الهاتف غير صحيح — اكتبه كامل (مثال: 0930123456).",
+  too_soon: "بعتنا كود قبل شوي — استنى ثواني وجرّب.",
+  too_many_attempts: "جرّبت الكود كتير مرات — اطلب كود جديد.",
+  code_expired: "خلص وقت الكود (١٠ دقايق) — اطلب كود جديد.",
+  bad_code: "الكود غير صحيح.",
+  no_telegram_account: "هالرقم مش مربوط بتلغرام — افتح البوت وشارك رقمك مرة واحدة، وبعدها جرّب.",
   round_locked: "قفل الوقت — ما عاد ينفع التوقع.",
   empty_pick: "اختَر توقع واحد على الأقل.",
   boost_used: "استعملت البوست بهالجولة.",

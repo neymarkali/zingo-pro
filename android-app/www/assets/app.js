@@ -1,5 +1,5 @@
 /* ZINGO standalone app — screens and state. No Telegram objects are touched here. */
-import { ApiError, adoptToken, api, errorText, load, store, storedId } from "./api.js";
+import { ApiError, adoptToken, api, errorText, load, otherAccounts, phoneLogin, phoneStart, store, storedId, useAccount } from "./api.js";
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -234,9 +234,89 @@ async function refresh(silent) {
   }
 }
 
+/* ---------- phone login: the 6-digit code arrives on Telegram ---------- */
+function phoneBlock() {
+  const box = el("div", "phone-box");
+  const pRow = el("div", "total");
+  const pInp = el("input");
+  pInp.type = "tel";
+  pInp.inputMode = "tel";
+  pInp.autocomplete = "tel";
+  pInp.placeholder = "0930123456";
+  pInp.style.direction = "ltr";
+  const sendBtn = el("button", "btn", "أرسل الكود");
+  pRow.append(pInp, sendBtn);
+  const cRow = el("div", "total");
+  cRow.hidden = true;
+  const cInp = el("input");
+  cInp.type = "text";
+  cInp.inputMode = "numeric";
+  cInp.maxLength = 6;
+  cInp.placeholder = "000000";
+  cInp.style.direction = "ltr";
+  const okBtn = el("button", "btn primary", "دخول");
+  cRow.append(cInp, okBtn);
+  const hint = el("div", "small muted");
+  hint.hidden = true;
+  box.append(pRow, cRow, hint);
+
+  sendBtn.onclick = async () => {
+    const phone = pInp.value.trim();
+    if (phone.replace(/\D/g, "").length < 8) { toast("اكتب رقم هاتفك كامل."); return; }
+    sendBtn.disabled = true;
+    try {
+      const r = await phoneStart(phone);
+      if (!r.telegram) {
+        hint.hidden = false;
+        hint.replaceChildren(document.createTextNode("هالرقم مش مربوط بتلغرام. افتح البوت وشارك رقمك مرة واحدة، وبعدها جرّب من جديد: "));
+        if (r.link) {
+          const a = el("a", "link", r.link);
+          a.href = r.link.trim();
+          a.target = "_blank";
+          a.rel = "noopener";
+          hint.append(a);
+        }
+        return;
+      }
+      cRow.hidden = false;
+      hint.hidden = true;
+      cInp.focus();
+      sendBtn.textContent = "أعد الإرسال";
+      toast("بعتنا الكود على تلغرام ✅");
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      sendBtn.disabled = false;
+    }
+  };
+  okBtn.onclick = async () => {
+    const code = cInp.value.replace(/\D/g, "");
+    if (code.length !== 6) { toast("الكود ٦ أرقام."); return; }
+    okBtn.disabled = true;
+    try {
+      await phoneLogin(pInp.value.trim(), code);
+      toast("رجعت لحسابك ✅");
+      setTimeout(() => location.reload(), 800);
+    } catch (e) {
+      toast(errorText(e));
+      okBtn.disabled = false;
+    }
+  };
+  return box;
+}
+
+// First run: the same phone login, for a player who already has a Telegram account.
+function mountOnboardPhone() {
+  const cardNode = document.querySelector("#onboard .sheet-card");
+  if (!cardNode || cardNode.querySelector(".phone-box")) return;
+  cardNode.append(el("div", "sep", "أو افتح حسابك على تلغرام"));
+  cardNode.append(phoneBlock());
+}
+
 /* ---------- onboarding (standalone account, terms gate) ---------- */
 function showOnboard(me) {
   $("#onboard").hidden = false;
+  mountOnboardPhone();
   $("#tabbar").hidden = true;
   if (me && me.player && me.player.name) $("#ob-name").value = me.player.name;
   $("#ob-go").onclick = async () => {
@@ -645,8 +725,32 @@ function renderMe(screen) {
   rRow.append(rInp, rBtn);
   acc.append(rRow);
 
-  acc.append(el("div", "muted small", "حساب الميني آب على تلغرام منفصل وما بيتغيّر من هون."));
+  acc.append(el("div", "muted small", "بتقدر تنقل لحساب الميني آب على تلغرام (نفس النقاط) من «الدخول برقم الهاتف» تحت."));
   screen.append(acc);
+
+  // phone login: the code is delivered on Telegram, no SMS
+  const tgCard = el("div", "card");
+  tgCard.append(el("div", "section-title", "الدخول برقم الهاتف"));
+  const c = me.contact || {};
+  if (c.phone) tgCard.append(el("div", "small muted", "رقمك المرتبط: " + c.phone));
+  if (c.telegram) tgCard.append(el("div", "small muted", "هاد الحساب حساب تلغرام — نفس الاسم والنقاط والإنجازات تبع الميني آب."));
+  tgCard.append(el("div", "small muted", "منبعت كود ٦ أرقام على تلغرام (بوت ZINGO) — بدون SMS. أول مرة؟ افتح البوت وشارك رقمك."));
+  tgCard.append(phoneBlock());
+  const saved = otherAccounts();
+  if (saved.length) {
+    tgCard.append(el("div", "section-title", "حسابات محفوظة على الجهاز"));
+    for (const a of saved) {
+      const row = el("div", "total");
+      const b = el("button", "btn", a.id.length > 14 ? a.id.slice(0, 8) + "…" + a.id.slice(-4) : a.id);
+      b.onclick = () => {
+        try { useAccount(a.token); location.reload(); }
+        catch { toast("ما قدرنا نبدّل الحساب."); }
+      };
+      row.append(b);
+      tgCard.append(row);
+    }
+  }
+  screen.append(tgCard);
 }
 
 /* ---------- events ---------- */

@@ -141,6 +141,14 @@ const SCHEMA = [
     platform TEXT NOT NULL DEFAULT 'android',
     updated_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS z_push_tokens_tg ON z_push_tokens(tg)`,
+  // phone -> account, verified by a code sent on Telegram (standalone app login)
+  `CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)`,
+  `CREATE TABLE IF NOT EXISTS z_contacts (
+    tg TEXT PRIMARY KEY, phone TEXT NOT NULL, linked_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS z_contacts_phone ON z_contacts(phone)`,
+  `CREATE TABLE IF NOT EXISTS z_phone_auth (
+    phone TEXT PRIMARY KEY, code_hash TEXT NOT NULL, tg TEXT, sent_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0)`,
   ...CHALLENGE_SCHEMA,
 ];
 
@@ -203,14 +211,110 @@ async function signSession(id, env) {
   const sig = hex(await hmac(new TextEncoder().encode(sessionSecret(env)), "session:" + id));
   return id + "." + sig;
 }
+// A session id is either a Telegram user id ("123456789") or a device account ("web:<uuid>").
+const SESSION_ID_RE = /^(?:[0-9]{3,20}|web:[A-Za-z0-9-]{8,64})$/;
 async function verifySession(token, env) {
   const t = String(token || "");
   const i = t.lastIndexOf(".");
   if (i <= 0) return null;
   const id = t.slice(0, i), sig = t.slice(i + 1);
-  if (!/^web:[A-Za-z0-9-]{8,64}$/.test(id)) return null;
+  if (!SESSION_ID_RE.test(id)) return null;
   const want = hex(await hmac(new TextEncoder().encode(sessionSecret(env)), "session:" + id));
   return safeEqual(sig, want) ? id : null;
+}
+// ---------- phone login: the code arrives on Telegram ----------
+// Digits only, and the last 9 digits are the key, so 0930… , +963 930… and 00963 930… match.
+const normPhone = (v) => String(v || "").replace(/[^0-9]/g, "").replace(/^00/, "");
+const phoneKey = (digits) => digits.slice(-9);
+const hashCode = async (env, key, code) =>
+  hex(await hmac(new TextEncoder().encode(sessionSecret(env)), "code:" + key + ":" + code));
+async function tgCallWith(env, token, method, payload) {
+  return fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  }).then((r) => r.json()).catch(() => null);
+}
+// Sends to one chat, trying every bot token until one can reach it.
+async function tgSendTo(env, chatId, text) {
+  for (const token of botTokens(env)) {
+    const r = await tgCallWith(env, token, "sendMessage", { chat_id: chatId, text });
+    if (r && r.ok) return true;
+  }
+  return false;
+}
+// The bot's @username, cached in z_meta, for the "open Telegram" button in the app.
+async function botUsername(env) {
+  const row = await env.DB.prepare("SELECT v FROM z_meta WHERE k='bot_username'").first().catch(() => null);
+  if (row && row.v) return row.v;
+  for (const token of botTokens(env)) {
+    const r = await tgCallWith(env, token, "getMe", {});
+    const u = r && r.ok && r.result && r.result.username;
+    if (u) {
+      await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('bot_username',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+        .bind(u).run().catch(() => {});
+      return u;
+    }
+  }
+  return "";
+}
+async function botLink(env) {
+  const u = await botUsername(env);
+  return u ? "https://t.me/" + u : "";
+}
+// The Telegram account behind a phone number. The number reaches us only when the
+// player shares their contact with the bot (the keyboard button in /start).
+async function accountForPhone(env, key) {
+  const linked = await env.DB.prepare("SELECT tg FROM z_contacts WHERE phone=?").bind(key).first();
+  return linked && linked.tg ? { tg: String(linked.tg) } : null;
+}
+// Creates a 6-digit code for a number and delivers it in the Telegram chat.
+async function phoneStart(env, body) {
+  const digits = normPhone(body && body.phone);
+  if (digits.length < 8 || digits.length > 15) return fail("bad_phone");
+  const key = phoneKey(digits);
+  const prev = await env.DB.prepare("SELECT sent_at FROM z_phone_auth WHERE phone=?").bind(key).first();
+  if (prev && now() - Number(prev.sent_at) < 20) return fail("too_soon", 429);
+  const acc = await accountForPhone(env, key);
+  if (!acc) return json({ ok: true, telegram: false, link: await botLink(env) });
+  const link = await botLink(env);
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const sent = await tgSendTo(env, acc.tg,
+    "🔐 رمز الدخول لتطبيق ZINGO: " + code + "\nصالح ١٠ دقايق. إذا ما طلبته إنت، تجاهل الرسالة ولا تشارك الرمز مع حدا.");
+  if (!sent) return json({ ok: true, telegram: false, link });
+  await env.DB.prepare(
+    `INSERT INTO z_phone_auth (phone,code_hash,tg,sent_at,attempts) VALUES (?,?,?,?,0)
+     ON CONFLICT(phone) DO UPDATE SET code_hash=excluded.code_hash,tg=excluded.tg,sent_at=excluded.sent_at,attempts=0`
+  ).bind(key, await hashCode(env, key, code), acc.tg, now()).run();
+  return json({ ok: true, telegram: true });
+}
+// Checks the code once; returns the Telegram id it was sent to, or an error code.
+async function phoneVerify(env, body) {
+  const digits = normPhone(body && body.phone);
+  if (digits.length < 8 || digits.length > 15) return { error: "bad_phone" };
+  const key = phoneKey(digits);
+  const row = await env.DB.prepare("SELECT * FROM z_phone_auth WHERE phone=?").bind(key).first();
+  if (!row) return { error: "bad_code" };
+  if (now() - Number(row.sent_at) > 600) {
+    await env.DB.prepare("DELETE FROM z_phone_auth WHERE phone=?").bind(key).run();
+    return { error: "code_expired" };
+  }
+  if (Number(row.attempts) >= 5) {
+    await env.DB.prepare("DELETE FROM z_phone_auth WHERE phone=?").bind(key).run();
+    return { error: "too_many_attempts" };
+  }
+  const want = await hashCode(env, key, String((body && body.code) || "").replace(/[^0-9]/g, ""));
+  if (!safeEqual(want, String(row.code_hash))) {
+    await env.DB.prepare("UPDATE z_phone_auth SET attempts=attempts+1 WHERE phone=?").bind(key).run();
+    return { error: "bad_code" };
+  }
+  await env.DB.prepare("DELETE FROM z_phone_auth WHERE phone=?").bind(key).run();
+  return { tg: String(row.tg || ""), key };
+}
+// Signs in to the Telegram account that owns the number (same D1 rows, same name/points).
+async function phoneLogin(env, body) {
+  const v = await phoneVerify(env, body);
+  if (v.error) return fail(v.error, v.error === "bad_code" ? 401 : 400);
+  if (!/^[0-9]{3,20}$/.test(v.tg)) return fail("no_telegram_account", 403);
+  return json({ ok: true, id: v.tg, token: await signSession(v.tg, env) });
 }
 async function authUser(request, env) {
   if (env.DEV_AUTH === "1") {
@@ -449,7 +553,8 @@ async function me(env, user) {
   const allFrames = acc.admin ? [...FRAMES] : awardsAll;
   const rRow = await env.DB.prepare("SELECT rp FROM z_ranks WHERE tg=? AND season=?").bind(user.id, seasonId()).first();
   const rank = rankForRp(rRow ? Number(rRow.rp) : 0);
-  return json({ ok: true, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
+  const contact = await env.DB.prepare("SELECT phone FROM z_contacts WHERE tg=?").bind(user.id).first();
+  return json({ ok: true, contact: { phone: (contact && contact.phone) || null, telegram: /^[0-9]{3,20}$/.test(user.id) }, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
 }
 
 async function saveProfile(env, user, body) {
@@ -1085,6 +1190,10 @@ async function autoResults(env, { force = false, limit = 8 } = {}) {
 
 // ---------- Telegram bot chat: terms before /start ----------
 const TG_TERMS_PARTS = ["شروط الاستخدام وإخلاء المسؤولية (١ من ٣)\n\n١. طبيعة الخدمة: ZINGO مسابقة توقعات كروية مجانية للترفيه فقط. ليست مراهنة ولا نشاطاً مالياً، ولا يُدفع فيها أي مبلغ مقابل الفوز.\n\n٢. النتائج والمصادر: تُحسب النقاط بناءً على بيانات من مصادر خارجية لمزوّدي بيانات المباريات. قد تحدث أخطاء أو تأخير أو انقطاع في هذه المصادر، والإدارة لا تضمن دقتها أو توفرها بشكل كامل.\n\n٣. الجوائز: أي جائزة تُعلن لاحقاً داخل التطبيق لها شروط منفصلة تُعرض قبل المشاركة فيها. لا يوجد أي وعد بالربح، ولا تلتزم الإدارة بأي جائزة غير معلنة رسمياً.\n\n٤. العمر: يجب أن يكون عمرك ١٨ سنة أو أكثر. إذا كنت دون ذلك، فالمشاركة تكون بموافقة ولي أمرك، وأنت مسؤول عن التأكد من ذلك.\n\n٥. مسؤولية الحساب: أنت مسؤول عن كل نشاط يتم عبر حسابك في تلغرام، وعن حماية جهازك وحسابك من الاستخدام غير المصرّح به.", "شروط الاستخدام وإخلاء المسؤولية (٢ من ٣)\n\n٦. الاسم والشعار: لا يُسمح بأسماء مسيئة أو تحريضية أو منتحلة لشخصيات أو جهات. تحتفظ الإدارة بحق تغيير أو حذف أي اسم أو شعار غير مناسب دون إشعار مسبق.\n\n٧. النزاهة: ممنوع فتح حسابات متعددة، أو استخدام برامج آلية، أو التلاعب بالنتائج، أو استغلال أي ثغرة. تحتفظ الإدارة بحق تعليق الحساب أو إغلاقه، وإلغاء النقاط والإنجازات والإطارات المكتسبة بطريقة مخالفة.\n\n٨. المحتوى: أنت مسؤول عن أي محتوى تكتبه أو تعرضه داخل التطبيق. يُمنع المحتوى المخالف للقانون أو الآداب، أو الذي يسيء لأفراد أو جهات.\n\n٩. البيانات: نحفظ اسمك وشعارك وتوقعاتك ونقاطك وإنجازاتك ومعرّف حسابك في تلغرام. لا نطلب رقم هاتفك ولا بيانات بطاقات أو حسابات بنكية داخل التطبيق، وتُستخدم البيانات لتشغيل الخدمة وتحسينها فقط.\n\n١٠. حذف البيانات: يحق لك طلب حذف حسابك وبياناتك بالتواصل مع الإدارة، وقد تبقى بعض السجلات بالقدر الذي يفرضه القانون أو لمنع الاحتيال.", "شروط الاستخدام وإخلاء المسؤولية (٣ من ٣)\n\n١١. تغيّر الخدمة: قد تُعدَّل المسابقة أو تُضاف أو تُحذف ميزات، أو تتوقف مؤقتاً للصيانة أو لأسباب فنية. وأي تغيير جوهري سيُعلن داخل التطبيق.\n\n١٢. حدود المسؤولية: تُقدَّم الخدمة \"كما هي\" و\"حسب التوفر\". إلى أقصى حد يسمح به القانون، لا تتحمل الإدارة أي مسؤولية عن أي خسارة أو ضرر مباشر أو غير مباشر ناتج عن استخدام الخدمة أو عدم القدرة على استخدامها، أو عن أخطاء في البيانات أو النتائج أو انقطاع الاتصال.\n\n١٣. التعويض: توافق على تعويض الإدارة عن أي مطالبة تنشأ عن مخالفتك لهذه الشروط أو إساءة استخدامك للخدمة.\n\n١٤. الملكية الفكرية: الشعارات والتصاميم والنصوص والكود داخل التطبيق ملك للإدارة، ولا يجوز نسخها أو إعادة استخدامها دون إذن.\n\n١٥. القانون والنزاعات: تخضع هذه الشروط للقوانين المعمول بها في الدولة التي تقيم فيها الإدارة، وتُحل النزاعات بالطرق الودية أولاً.\n\n١٦. التعديل: يحق للإدارة تعديل هذه الشروط، وسيُطلب منك الموافقة من جديد عند أي تغيير جوهري.\n\n١٧. الموافقة: بالضغط على زر \"أوافق\" تقر بأنك قرأت هذه الشروط بالكامل وفهمتها ووافقت عليها، وأنك تتحمل المسؤولية عن استخدامك للخدمة.\n\nالإصدار 2026-11-v1"];
+// The bot asks for the number with a keyboard button; only a shared contact gives us
+// the phone of a Telegram account, and that is what phone login in the app sends the code to.
+const PHONE_ASK_TEXT = "📱 اضغط الزر تحت وشارك رقمك مع البوت — بعدها بتقدر تدخل تطبيق ZINGO برقم هاتفك، ورمز الدخول بيوصلك هون على تلغرام (بدون رسائل SMS).";
+const PHONE_ASK_KB = { keyboard: [[{ text: "📱 مشاركة رقمي", request_contact: true }]], resize_keyboard: true, one_time_keyboard: true };
 const TG_SHORT_TEXT = "👋 أهلاً بك في ZINGO!\n\nقبل ما تبلّش، هالنقاط لازم تكون واضحة:\n\n✅ المسابقة مجانية وللترفيه فقط\n🚫 مش مراهنة، وما في وعد بربح\n⚽ النتايج معتمدة على مصادر خارجية، وممكن تصير أخطاء\n🎁 أي جائزة لها شروط منفصلة وتنعلن رسمياً\n🔞 العمر ١٨+ (أو بموافقة ولي الأمر)\n🔒 بياناتك: اسم، شعار، توقعات، ومعرّف تلغرام. ما بنطلب رقم هاتفك ولا بيانات دفع\n⚠️ ممنوع الحسابات المتعددة والغش، والإدارة بتقدر توقف أي حساب مخالف\n🛠 الخدمة \"كما هي\"، وما بنتحمل خسائر ناتجة عن استخدامها\n\nبالضغط على \"أوافق\" بتكون قرأت هالنقاط ووافقت عليها.\nالشروط الكاملة متاحة بالزر \"📄\".";
 async function tgCall(env, method, payload) {
   const token = botTokens(env)[0];
@@ -1119,9 +1228,32 @@ async function handleTelegram(request, env) {
         text: TG_SHORT_TEXT,
         reply_markup: { inline_keyboard: [[{ text: "✅ أوافق", callback_data: "accept_terms" }, { text: "📄 الشروط الكاملة", callback_data: "show_terms" }]] },
       });
+      await tgCall(env, "sendMessage", { chat_id: chat, text: PHONE_ASK_TEXT, reply_markup: PHONE_ASK_KB });
+    } else if (/^\/phone\b/.test(upd.message.text.trim())) {
+      await tgCall(env, "sendMessage", { chat_id: chat, text: PHONE_ASK_TEXT, reply_markup: PHONE_ASK_KB });
     } else {
       await tgCall(env, "sendMessage", { chat_id: chat, text: "اكتب /start عشان تبلّش 👋" });
     }
+  }
+  // the shared contact: the only way to know which Telegram account owns the number
+  if (upd.message && upd.message.contact) {
+    const chat = upd.message.chat.id;
+    const from = String((upd.message.from && upd.message.from.id) || chat);
+    const c = upd.message.contact || {};
+    const own = String(c.user_id || "") === from;
+    const key = phoneKey(normPhone(c.phone_number));
+    let text = "";
+    if (!own) text = "لازم تشارك رقمك إنت، مش رقم شخص تاني.";
+    else if (key.length < 8) text = "ما قدرنا نقرا الرقم — جرّب مرة تانية.";
+    else {
+      const taken = await env.DB.prepare("SELECT tg FROM z_contacts WHERE phone=? AND tg<>?").bind(key, from).first();
+      if (taken) text = "هالرقم مربوط بحساب تلغرام تاني — استعمل رقمك إنت.";
+      else {
+        await env.DB.prepare("INSERT OR REPLACE INTO z_contacts (tg,phone,linked_at) VALUES (?,?,?)").bind(from, key, now()).run();
+        text = "✅ ربطنا رقمك. من هلأ افتح تطبيق ZINGO واكتب رقمك، وبيوصلك كود الدخول هون على تلغرام.";
+      }
+    }
+    await tgCall(env, "sendMessage", { chat_id: chat, text, reply_markup: { remove_keyboard: true } });
   }
   if (upd.callback_query && upd.callback_query.data === "show_terms") {
     const cq = upd.callback_query;
@@ -1202,6 +1334,15 @@ export default {
         const resumed = b && b.token ? await verifySession(b.token, env) : null;
         const id = resumed || ("web:" + crypto.randomUUID());
         return json({ ok: true, id, token: await signSession(id, env) });
+      }
+      // Phone login for the standalone app: the code is delivered on Telegram.
+      if (url.pathname === "/api/auth/phone/start") {
+        if (request.method !== "POST") return fail("method", 405);
+        return phoneStart(env, await request.json().catch(() => ({})));
+      }
+      if (url.pathname === "/api/auth/phone/check") {
+        if (request.method !== "POST") return fail("method", 405);
+        return phoneLogin(env, await request.json().catch(() => ({})));
       }
       const user = await authUser(request, env);
       if (!user || user.reason) return json({ ok: false, error: "unauthorized", reason: user && user.reason }, 401);
