@@ -184,6 +184,7 @@ function net(on) {
 
 /* ---------- data ---------- */
 async function boot() {
+  try { document.documentElement.dataset.tier = S.tier || "free"; } catch (e) {}
   try {
     const me = await api.me();
     S.me = me;
@@ -376,8 +377,41 @@ function renderTierLock(screen) {
   screen.append(card);
 }
 
+function worldCard() {
+  const card = el("div", "card wc");
+  const saved = S.round && S.round.matches ? S.round.matches.filter((m) => m.pick).length : 0;
+  const tot = S.round && S.round.matches ? S.round.matches.length : 0;
+  const t = (v, l) => { const b = el("div", "wc-t"); b.append(el("b", null, String(v))); b.append(el("span", null, l)); return b; };
+  if (S.tier === "pro") {
+    const h = el("div", "wc-h"); h.append(el("span", "wc-k", "PRO · COMMAND CENTER")); h.append(el("span", "pill", (S.round && S.round.round ? (S.round.round.players || 0) : 0) + " لاعب"));
+    card.append(h);
+    const g = el("div", "wc-g"); g.append(t((S.me && S.me.level && S.me.level.level) || 1, "المستوى")); g.append(t(saved + "/" + tot, "محفوظة")); g.append(t("—", "جائزة الأول"));
+    card.append(g);
+    const c = el("div", "wc-c"); ["⚡ تعزيز ×2", "ركنيات", "بطاقات"].forEach((x) => c.append(el("span", null, x)));
+    card.append(c);
+  } else if (S.tier === "vip") {
+    const h = el("div", "wc-h"); h.append(el("span", "wc-k", "VIP · COCKPIT")); h.append(el("span", "wc-d", "◆ DIAMOND"));
+    card.append(h);
+    const g = el("div", "wc-g"); g.append(t((S.me && S.me.level && S.me.level.level) || 1, "المستوى")); g.append(t(S.ranking && S.ranking.rows ? (S.ranking.rows.find((x) => x.me) || {}).rank || "—" : "—", "تصنيفي")); g.append(t((S.me && S.me.points != null ? S.me.points : "—"), "نقاطي"));
+    card.append(g);
+    const c = el("div", "wc-c"); ["✦ فرصة مزدوجة", "✦ نتيجة دقيقة", "✦ نقاط ذكية"].forEach((x) => c.append(el("span", null, x)));
+    card.append(c);
+  } else {
+    const h = el("div", "wc-h"); h.append(el("span", "wc-k", "FREE · LEAGUE")); h.append(el("span", "pill", "أسبوعية"));
+    card.append(h);
+    const g = el("div", "wc-g"); g.append(t(saved + "/" + tot, "محفوظة")); g.append(t(S.round && S.round.round ? (S.round.round.players || 0) : 0, "مشارك")); g.append(t(tot, "مباراة"));
+    card.append(g);
+  }
+  return card;
+}
+
 function renderMatches(screen) {
   const r = S.round && S.round.round;
+  if (!r) {
+    screen.append(el("div", "empty", "ما في جولة بهالفئة حالياً."));
+    return;
+  }
+  screen.append(worldCard());
   if (!r) {
     screen.append(el("div", "empty", "ما في جولة بهالفئة حالياً."));
     return;
@@ -552,7 +586,12 @@ function tierOpen(tier) {
   const acc = access();
   return !!(acc.admin || acc[tier]);
 }
-const tierName = (tier) => (tier === "vip" ? "VIP" : tier === "pro" ? "PRO" : "المجاني");
+const tierName = (tier) => (tier === "vip" ? "VIP" : tier === "pro" ? "PRO" : "FREE");
+const WORLD = { free: "FREE LEAGUE", pro: "PRO ARENA", vip: "DIAMOND CLUB" };
+function setWorld(tier) {
+  try { document.documentElement.dataset.tier = tier || "free"; } catch (e) {}
+  S.tier = tier || S.tier;
+}
 
 /* ---------- bottom sheet: achievement details and the subscription offer ---------- */
 function openSheet(build) {
@@ -871,20 +910,265 @@ function renderMe(screen) {
   screen.append(tgCard);
 }
 
+/* ---------- Press feedback: sparks in the colour of the world ---------- */
+const FXCOL = { free: ['#bfeaff', '#5ac8ff', '#e9f7ff'], pro: ['#ffe9a6', '#e6bf4d', '#fff8dd'], vip: ['#ffffff', '#dfeaff', '#b9cbe0'] };
+function pressFX(x, y) {
+  try {
+    const t = ['free', 'pro', 'vip'].includes(S.tier) ? S.tier : 'free';
+    const cols = FXCOL[t], n = t === 'vip' ? 10 : t === 'pro' ? 9 : 7;
+    const d = document.createElement('div'); d.className = 'pfx' + (t === 'vip' ? ' vip' : t === 'pro' ? ' pro' : '');
+    d.style.left = x + 'px'; d.style.top = y + 'px';
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * 6.283 + Math.random() * .6, dist = 24 + Math.random() * (t === 'vip' ? 46 : 34), s = (t === 'vip' ? 5 : 4) + Math.random() * 3;
+      const eli = document.createElement('i');
+      eli.style.cssText = '--r:' + a + 'rad;--d:' + dist + 'px;--s:' + s + 'px;--c:' + cols[i % cols.length] + ';animation-delay:' + (i * 8) + 'ms';
+      d.appendChild(eli);
+    }
+    document.body.appendChild(d);
+    setTimeout(() => d.remove(), 780);
+  } catch (e) {}
+}
+function pressSound() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!pressSound._c) pressSound._c = new AC();
+    const c = pressSound._c;
+    const out = c.createGain(); out.gain.value = .11; out.connect(c.destination);
+    const vip = S.tier === 'vip', pro = S.tier === 'pro', t = c.currentTime + .001;
+    const o = c.createOscillator(); o.type = 'sine'; o.frequency.value = vip ? 1320 : pro ? 980 : 760; o.connect(out); o.start(t); o.stop(t + .12);
+    out.gain.setTargetAtTime(0.0001, t + .4, .12);
+  } catch (e) {}
+}
+document.addEventListener('click', (e) => { try { pressFX(e.clientX, e.clientY); pressSound(); } catch (e) {} }, true);
+
+/* ---------- Cinematic audio + transitions ---------- */
+let cineBusy = false, cineSkip = false, cineStopSound = null;
+let AC = null, _noise = null;
+function audioCtx() {
+  try {
+    if (!AC) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; AC = new C(); }
+    if (AC.state === 'suspended') AC.resume().catch(() => {});
+    return AC;
+  } catch (e) { return null; }
+}
+const GESTURES = ['pointerdown', 'keydown', 'touchstart', 'click'];
+function unlockAudio() { const c = audioCtx(); if (!c) return; try { const b = c.createBuffer(1, 1, c.sampleRate); const s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(0); } catch (e) {} }
+GESTURES.forEach((t) => document.addEventListener(t, unlockAudio, { passive: true }));
+function noiseBuf(c) { if (!_noise || _noise.sampleRate !== c.sampleRate) { _noise = c.createBuffer(1, c.sampleRate, c.sampleRate); const d = _noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; } return _noise; }
+function aTick(c, out, t, freq, reg) { try { const o = c.createOscillator(), g = c.createGain(); o.type = 'triangle'; o.frequency.setValueAtTime(freq, t); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.10, t + .006); g.gain.exponentialRampToValueAtTime(0.0001, t + .09); o.connect(g).connect(out); o.start(t); o.stop(t + .1); if (reg) reg.push(o); } catch (e) {} }
+function aImpact(c, out, t, vip, reg) { try {
+  const o = c.createOscillator(), g = c.createGain(); o.type = 'sine';
+  o.frequency.setValueAtTime(vip ? 215 : 185, t); o.frequency.exponentialRampToValueAtTime(42, t + .42);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(.5, t + .012); g.gain.exponentialRampToValueAtTime(0.0001, t + .62);
+  o.connect(g).connect(out); o.start(t); o.stop(t + .66); if (reg) reg.push(o);
+  const n = c.createBufferSource(); n.buffer = noiseBuf(c);
+  const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(3400, t); lp.frequency.exponentialRampToValueAtTime(240, t + .5);
+  const ng = c.createGain(); ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(.2, t + .01); ng.gain.exponentialRampToValueAtTime(0.0001, t + .45);
+  n.connect(lp).connect(ng).connect(out); n.start(t); n.stop(t + .5); if (reg) reg.push(n);
+} catch (e) {} }
+function aShimmer(c, out, t, vip, reg) { const base = vip ? 1568 : 1174.7; [0, 1, 2, 3].forEach((i) => { try {
+  const o = c.createOscillator(), g = c.createGain(); o.type = 'triangle'; o.frequency.value = base * (i % 2 ? 1.5 : 1) * Math.pow(2, i / 12);
+  const st = t + i * .08; g.gain.setValueAtTime(0.0001, st); g.gain.exponentialRampToValueAtTime(.05, st + .01); g.gain.exponentialRampToValueAtTime(0.0001, st + .5);
+  o.connect(g).connect(out); o.start(st); o.stop(st + .55); if (reg) reg.push(o);
+} catch (e) {} }); }
+function hap() {}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+function warpSound(to) {
+  const c = audioCtx(); if (!c) return () => {};
+  const t = c.currentTime, out = c.createGain(), nodes = [];
+  out.gain.setValueAtTime(0.0001, t); out.gain.exponentialRampToValueAtTime(.16, t + .05); out.connect(c.destination);
+  try {
+    const o = c.createOscillator(), lp = c.createBiquadFilter(), g = c.createGain(); nodes.push(o);
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(880, t + .82);
+    lp.type = 'lowpass'; lp.Q.value = 6; lp.frequency.setValueAtTime(300, t); lp.frequency.exponentialRampToValueAtTime(3200, t + .85);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(.11, t + .75); g.gain.exponentialRampToValueAtTime(0.0001, t + .95);
+    o.connect(lp).connect(g).connect(out); o.start(t); o.stop(t + 1);
+    const n = c.createBufferSource(), bp = c.createBiquadFilter(), ng = c.createGain(); nodes.push(n);
+    n.buffer = noiseBuf(c); bp.type = 'bandpass'; bp.Q.value = 1; bp.frequency.setValueAtTime(400, t); bp.frequency.exponentialRampToValueAtTime(4800, t + .8);
+    ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(.06, t + .7); ng.gain.exponentialRampToValueAtTime(0.0001, t + .9);
+    n.connect(bp).connect(ng).connect(out); n.start(t); n.stop(t + .95);
+  } catch (e) {}
+  for (let i = 0; i < 3; i++) aTick(c, out, t + .18 + i * .2, 520 * Math.pow(1.22, i), nodes);
+  aImpact(c, out, t + .88, to === 'vip', nodes);
+  return () => { try { out.gain.cancelScheduledValues(c.currentTime); out.gain.setTargetAtTime(0.0001, c.currentTime, .01); } catch (e) {} for (const n of nodes) { try { n.stop(0); } catch (e) {} try { n.disconnect && n.disconnect(); } catch (e) {} } };
+}
+async function worldWarp(to) {
+  if (cineBusy) { S.tier = to; render(); await refresh(true); return; }
+  cineBusy = true; cineSkip = false;
+  const el = $('#cine'), cv = $('#cv'), fl = $('#fl'), tt = $('#tt'), ctx = cv.getContext('2d');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = cv.width = innerWidth * dpr, H = cv.height = innerHeight * dpr, cx = W / 2, cy = H * .42;
+  const accent = to === 'pro' ? '#e6bf4d' : '#5ac8ff', accent2 = to === 'pro' ? '#fff2c0' : '#bfeaff', glowRGB = to === 'pro' ? '230,190,77' : '90,200,255';
+  const bgc = to === 'pro' ? '#080602' : '#04070e';
+  el.hidden = false; el.classList.add('on'); el.style.background = bgc;
+  tt.textContent = to === 'pro' ? 'PRO' : 'FREE'; tt.style.top = '42%'; tt.style.color = accent2; tt.style.textShadow = '0 0 40px ' + accent; tt.style.opacity = '0'; tt.style.transform = 'scale(.8)';
+  let stop = null; try { stop = warpSound(to); } catch (e) { stop = null; }
+  const streaks = [...Array(30)].map(() => ({ a: Math.random() * 6.283, r: Math.random(), s: .5 + Math.random(), w: 1 + Math.random() * 2.2 }));
+  const D = 1600, t0 = performance.now();
+  await new Promise((res) => {
+    const sk = $('#skip'); if (sk) sk.onclick = () => { cineSkip = true; };
+    (function f(now) {
+      const k = Math.min((cineSkip ? D : now - t0) / D, 1);
+      ctx.clearRect(0, 0, W, H); ctx.fillStyle = bgc; ctx.fillRect(0, 0, W, H);
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * .7);
+      g.addColorStop(0, 'rgba(' + glowRGB + ',' + (.06 + .25 * k) + ')'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      const maxR = Math.max(W, H) * .72, ho = Math.min(1, k * 5);
+      for (const s of streaks) {
+        const rr = ((s.r + k * 2.4) % 1), rad = (.04 + rr * 1.15) * maxR, len = 42 * s.s * dpr * (.4 + k);
+        ctx.globalAlpha = .5 * (1 - rr) * ho; ctx.strokeStyle = k > .55 ? accent2 : accent; ctx.lineWidth = s.w * dpr; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(cx + Math.cos(s.a) * rad, cy + Math.sin(s.a) * rad); ctx.lineTo(cx + Math.cos(s.a) * (rad + len), cy + Math.sin(s.a) * (rad + len)); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      const tk = Math.max(0, Math.min(1, (k - .6) / .22)), outk = Math.max(0, (k - .93) / .07);
+      ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.globalAlpha = tk * (1 - outk);
+      ctx.font = 'italic 800 ' + Math.min(W * .3, H * .18) + 'px sans-serif';
+      ctx.fillStyle = accent2; ctx.shadowColor = accent; ctx.shadowBlur = 30 * dpr;
+      ctx.fillText(tt.textContent, cx, cy); ctx.restore(); ctx.shadowBlur = 0;
+      tt.style.opacity = String(tk * (1 - outk)); tt.style.transform = 'scale(' + (.8 + .25 * tk) + ')';
+      const fk = k > .86 && k < .94 ? (k - .86) / .08 : k >= .94 && k < 1 ? 1 - (k - .94) / .06 : 0;
+      fl.style.opacity = String(fk * .85);
+      if (k >= 1) return res(); requestAnimationFrame(f);
+    })(performance.now());
+  });
+  try { document.documentElement.dataset.tier = to; } catch (e) {}
+  S.tier = to;
+  const btns = document.querySelectorAll('.tier'); btns.forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
+  render(); await refresh(true);
+  try { stop && stop(); } catch (e) {}
+  el.style.transition = 'opacity .3s'; el.style.opacity = '0'; await sleep(320);
+  el.classList.remove('on'); el.hidden = true; el.style.opacity = ''; el.style.transition = '';
+  tt.style.opacity = 0; fl.style.opacity = 0;
+  cineBusy = false;
+}
+
+function armorSound() {
+  const c = audioCtx(); if (!c) return () => {};
+  const t = c.currentTime, out = c.createGain(), nodes = [];
+  out.gain.setValueAtTime(0.0001, t); out.gain.exponentialRampToValueAtTime(.2, t + .08); out.connect(c.destination);
+  try {
+    const o = c.createOscillator(), lp = c.createBiquadFilter(), g = c.createGain(); nodes.push(o);
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(46, t); o.frequency.exponentialRampToValueAtTime(410, t + 4.2);
+    lp.type = 'lowpass'; lp.Q.value = 6; lp.frequency.setValueAtTime(200, t); lp.frequency.exponentialRampToValueAtTime(2400, t + 4.2);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(.11, t + 3.9); g.gain.exponentialRampToValueAtTime(0.0001, t + 4.4);
+    o.connect(lp).connect(g).connect(out); o.start(t); o.stop(t + 4.5);
+    const n = c.createBufferSource(), bp = c.createBiquadFilter(), ng = c.createGain(); nodes.push(n);
+    n.buffer = noiseBuf(c); bp.type = 'bandpass'; bp.Q.value = .9; bp.frequency.setValueAtTime(320, t); bp.frequency.exponentialRampToValueAtTime(3200, t + 4);
+    ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(.055, t + 3.8); ng.gain.exponentialRampToValueAtTime(0.0001, t + 4.2);
+    n.connect(bp).connect(ng).connect(out); n.start(t); n.stop(t + 4.2);
+  } catch (e) {}
+  for (let i = 0; i < 11; i++) aTick(c, out, t + 1.0 + i * .235, 760 + ((i * 137) % 9) * 110, nodes);
+  aImpact(c, out, t + 4.5, true, nodes);
+  aShimmer(c, out, t + 5.35, true, nodes);
+  aImpact(c, out, t + 6.25, true, nodes);
+  return () => { try { out.gain.cancelScheduledValues(c.currentTime); out.gain.setTargetAtTime(0.0001, c.currentTime, .01); } catch (e) {} for (const n of nodes) { try { n.stop(0); } catch (e) {} try { n.disconnect && n.disconnect(); } catch (e) {} } };
+}
+async function armorCinematic(to) {
+  if (cineBusy) { S.tier = to; render(); await refresh(true); return; }
+  cineBusy = true; cineSkip = false;
+  const el = $('#cine'), cv = $('#cv'), fl = $('#fl'), tt = $('#tt'), ctx = cv.getContext('2d');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = cv.width = innerWidth * dpr, H = cv.height = innerHeight * dpr, cx = W / 2, cy = H * .42;
+  el.hidden = false; el.classList.add('on'); el.style.background = '#03040a';
+  tt.textContent = ''; tt.style.opacity = 0; tt.style.top = '67%'; tt.style.color = '#f4f9ff'; tt.style.textShadow = '0 0 40px #cfe6ff';
+  fl.style.opacity = 0;
+  let stop = null; try { stop = armorSound(); } catch (e) { stop = null; }
+  const R = Math.min(W * .24, H * .19);
+  const P = 40, pts = [];
+  for (let i = 0; i < P; i++) { const a = -Math.PI / 2 + i / P * 6.283, ny = Math.sin(a), nx = Math.cos(a), rr = R * (1 - .28 * Math.max(0, ny)); pts.push({ x: cx + nx * rr * .86, y: cy + ny * rr * 1.06 }); }
+  const shards = pts.map((p, i) => { const ang = i / P * 6.283; return { tx: p.x, ty: p.y, a: ang, delay: 850 + Math.random() * 2400, dur: 480 + Math.random() * 420, len: (3 + Math.random() * 9) * dpr, rot: Math.random() * 6.283, from: ang + (Math.random() - .5) * 2, spin: (Math.random() - .5) * 1.4 }; });
+  const D = 7000, t0 = performance.now();
+  await new Promise((res) => {
+    const sk = $('#skip'); if (sk) sk.onclick = () => { cineSkip = true; };
+    (function f(now) {
+      const k = Math.min((cineSkip ? D : now - t0) / D, 1), ms = k * D;
+      ctx.clearRect(0, 0, W, H); ctx.fillStyle = '#03040a'; ctx.fillRect(0, 0, W, H);
+      const bg = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * .72);
+      bg.addColorStop(0, 'rgba(90,150,230,' + (.05 + .09 * Math.sin(ms / 320)) + ')'); bg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+      for (let i = 0; i < 3; i++) { const q = ((ms / 950 + i / 3) % 1); ctx.globalAlpha = .22 * (1 - q) * Math.min(1, ms / 500); ctx.strokeStyle = '#9fc8ff'; ctx.lineWidth = 1.2 * dpr; ctx.beginPath(); ctx.arc(cx, cy, R * (.32 + q * 2.2), 0, 6.283); ctx.stroke(); }
+      ctx.globalAlpha = 1;
+      let snapped = 0;
+      for (let si = 0; si < shards.length; si++) {
+        const s = shards[si], t = (ms - s.delay) / s.dur;
+        if (t <= 0) continue;
+        if (t < 1) {
+          const e = t * t * (3 - 2 * t), ang = s.from + e * 3.4, rad = R * (2.9 * (1 - e) + .16);
+          const x = cx + Math.cos(ang) * rad, y = cy + Math.sin(ang) * rad * 1.08;
+          const x2 = x + (s.tx - x) * .14, y2 = y + (s.ty - y) * .14;
+          ctx.globalAlpha = .9 * (.35 + .65 * e);
+          const gr = ctx.createLinearGradient(x, y, s.tx, s.ty); gr.addColorStop(0, 'rgba(190,225,255,.04)'); gr.addColorStop(1, '#eaf4ff');
+          ctx.strokeStyle = gr; ctx.lineWidth = 2 * dpr; ctx.lineCap = 'round';
+          ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x2, y2); ctx.stroke();
+          ctx.globalAlpha = 1; ctx.fillStyle = '#dbeaff';
+          ctx.save(); ctx.translate(x, y); ctx.rotate(s.rot + ms * .002 * s.spin);
+          ctx.fillRect(-s.len / 2, -1.2 * dpr, s.len, 2.4 * dpr); ctx.restore();
+        } else {
+          snapped++;
+          const n = pts[(si + 1) % P];
+          ctx.strokeStyle = 'rgba(232,244,255,.95)'; ctx.lineWidth = 3.2 * dpr; ctx.lineCap = 'round';
+          ctx.beginPath(); ctx.moveTo(s.tx, s.ty); ctx.lineTo((s.tx + n.x) / 2, (s.ty + n.y) / 2); ctx.stroke();
+          if (t < 1.4) { const a = 1 - (t - 1) / .4; ctx.globalAlpha = .5 * a; ctx.strokeStyle = '#bcd9ff'; ctx.lineWidth = 1.6 * dpr; ctx.beginPath(); ctx.arc(s.tx, s.ty, (5 + 22 * (t - 1)) * dpr, 0, 6.283); ctx.stroke(); ctx.globalAlpha = 1; }
+        }
+      }
+      const done = Math.min(1, Math.max(0, (ms - 3500) / 700));
+      if (done > 0) {
+        ctx.globalAlpha = .92 * done; ctx.strokeStyle = 'rgba(244,250,255,.92)'; ctx.lineWidth = 1.7 * dpr;
+        ctx.beginPath(); for (let i = 0; i < pts.length; i++) { const p = pts[i]; i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); } ctx.closePath(); ctx.stroke();
+        const inner = ctx.createRadialGradient(cx, cy, R * .2, cx, cy, R * 1.6);
+        inner.addColorStop(0, 'rgba(210,235,255,' + (.16 * done) + ')'); inner.addColorStop(1, 'rgba(210,235,255,0)');
+        ctx.globalAlpha = 1; ctx.fillStyle = inner; ctx.beginPath(); ctx.arc(cx, cy, R * 1.6, 0, 6.283); ctx.fill();
+      }
+      const ck = Math.max(0, Math.min(1, (ms - 5050) / 950));
+      if (ck > 0) {
+        const sc = .55 + .45 * ck, yy = cy - R * 1.42;
+        ctx.save(); ctx.translate(cx, yy); ctx.scale(sc, sc); ctx.rotate(Math.PI / 4);
+        ctx.globalAlpha = Math.min(1, ck * 2); ctx.fillStyle = 'rgba(238,247,255,.92)'; ctx.shadowColor = '#cfe6ff'; ctx.shadowBlur = 24 * dpr;
+        ctx.fillRect(-R * .11, -R * .11, R * .22, R * .22); ctx.restore(); ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+      }
+      const tk = Math.max(0, Math.min(1, (ms - 5450) / 700)), outk = Math.max(0, (ms - 6700) / 300);
+      tt.textContent = 'VIP'; tt.style.opacity = String(tk * (1 - outk)); tt.style.transform = 'scale(' + (.85 + .25 * tk) + ')';
+      const fk = ms > 4350 && ms < 4650 ? (ms - 4350) / 300 : ms >= 4650 && ms < 4950 ? 1 - (ms - 4650) / 300 : 0;
+      fl.style.opacity = String(fk * .9);
+      if (k >= 1) return res(); requestAnimationFrame(f);
+    })(performance.now());
+  });
+  try { document.documentElement.dataset.tier = to; } catch (e) {}
+  S.tier = to;
+  const btns = document.querySelectorAll('.tier'); btns.forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
+  render(); await refresh(true);
+  try { stop && stop(); } catch (e) {}
+  el.style.transition = 'opacity .3s'; el.style.opacity = '0'; await sleep(320);
+  el.classList.remove('on'); el.hidden = true; el.style.opacity = ''; el.style.transition = '';
+  tt.style.opacity = 0; fl.style.opacity = 0;
+  cineBusy = false;
+}
+
+async function enterWorld(to) {
+  if (cineBusy) { S.tier = to; render(); await refresh(true); return; }
+  const from = S.tier;
+  if (from === to) { try { document.documentElement.dataset.tier = to; } catch (e) {} S.tier = to; render(); await refresh(true); return; }
+  if (to === 'vip') return armorCinematic(to);
+  if (to === 'pro' && (from === 'free')) return worldWarp(to);
+  if (to === 'free' && (from === 'pro' || from === 'vip')) return worldWarp(to);
+  try { document.documentElement.dataset.tier = to; } catch (e) {}
+  S.tier = to; render(); await refresh(true);
+}
+
 /* ---------- events ---------- */
-document.querySelectorAll(".tier").forEach((b) => {
+  document.querySelectorAll(".tier").forEach((b) => {
   b.onclick = async () => {
     const next = b.dataset.tier;
-    // a player who is not subscribed gets the subscription offer instead of an empty PRO/VIP tab
     if (!tierOpen(next)) { showSubscribe(next); return; }
     document.querySelectorAll(".tier").forEach((x) => x.classList.remove("on"));
     b.classList.add("on");
-    S.tier = b.dataset.tier;
     S.round = null;
     S.ranking = null;
     S.totalGuess = "";
-    render();
-    await refresh(true);
+    await enterWorld(next);
   };
 });
 document.querySelectorAll(".tab").forEach((b) => {

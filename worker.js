@@ -613,6 +613,22 @@ async function unregisterPush(env, user, body) {
   return json({ ok: true });
 }
 
+// One clock for the whole round: it closes 30 minutes before the earliest kickoff.
+function roundLockAt(round, matches) {
+  const kick = (matches || []).map((m) => Number(m.kickoff)).filter((k) => Number.isFinite(k));
+  const first = kick.length ? Math.min(...kick) : null;
+  const stored = Number(round.lock_at);
+  return Math.min(stored, first == null ? stored : first - MATCH_LOCK_SECONDS);
+}
+async function roundLockOf(env, round) {
+  const f = await env.DB.prepare("SELECT MIN(kickoff) AS k FROM z_matches WHERE round_id=?").bind(round.id).first();
+  return Math.min(Number(round.lock_at), f && f.k != null ? Number(f.k) - MATCH_LOCK_SECONDS : Number(round.lock_at));
+}
+async function roundLockByRoundId(env, roundId, lockAt) {
+  const f = await env.DB.prepare("SELECT MIN(kickoff) AS k FROM z_matches WHERE round_id=?").bind(Number(roundId)).first();
+  return Math.min(Number(lockAt), f && f.k != null ? Number(f.k) - MATCH_LOCK_SECONDS : Number(lockAt));
+}
+
 async function getRound(env, user, tier, roundId) {
   if (!TIERS.includes(tier)) return fail("bad_tier");
   const acc = await access(env, user.id);
@@ -624,6 +640,8 @@ async function getRound(env, user, tier, roundId) {
   // matches without a result first (earliest kickoff on top); a scored match sinks to the bottom
   const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? ORDER BY (hg IS NOT NULL AND ag IS NOT NULL), kickoff, id").bind(r.id).all()).results || [];
   const endsAt = (ms.length ? Math.max(...ms.map((m) => Number(m.kickoff))) : Number(r.lock_at)) + ROUND_END_AFTER;
+  // Total-goals guess locks for the whole round from the FIRST match kickoff.
+  const roundLock = roundLockAt(r, ms);
   const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE tg=? AND round_id=?").bind(user.id, r.id).all()).results || [];
   const tot = await env.DB.prepare("SELECT guess,points FROM z_totals WHERE tg=? AND round_id=?").bind(user.id, r.id).first();
   const byMatch = Object.fromEntries(picks.map((p) => [p.match_id, p]));
@@ -638,7 +656,7 @@ async function getRound(env, user, tier, roundId) {
   };
   return json({
     ok: true,
-    round: { id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, ends_at: endsAt, status: r.status, locked: now() >= r.lock_at, total_goals: settled ? r.total_goals : null },
+    round: { id: r.id, tier: r.tier, title: r.title, lock_at: roundLock, ends_at: endsAt, status: r.status, locked: now() >= roundLock, total_goals: settled ? r.total_goals : null },
     matches: await Promise.all(ms.map(async (m) => ({
       id: m.id, home: m.home, away: m.away, home_crest: m.home_crest || null, away_crest: m.away_crest || null, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
       closes_at: Number(m.kickoff) - MATCH_LOCK_SECONDS, locked: settled || now() >= Number(m.kickoff) - MATCH_LOCK_SECONDS,
@@ -715,7 +733,7 @@ async function saveTotal(env, user, b) {
   if (!(await env.DB.prepare("SELECT 1 x FROM z_players WHERE tg=?").bind(user.id).first())) return fail("profile_required", 403);
   const g = Number(b.guess);
   if (!Number.isInteger(g) || g < 0 || g > 99) return fail("bad_pick");
-  if (r.status !== "open" || now() >= r.lock_at) return fail("round_locked", 403);
+  if (r.status !== "open" || now() >= (await roundLockByRoundId(env, r.id, r.lock_at))) return fail("round_locked", 403);
   await env.DB.prepare(
     `INSERT INTO z_totals (tg,round_id,guess,saved_at) VALUES (?,?,?,?)
      ON CONFLICT(tg,round_id) DO UPDATE SET guess=excluded.guess, saved_at=excluded.saved_at`

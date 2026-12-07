@@ -40,6 +40,18 @@ assert.equal((await call("/api/me", { init: mk(7, "9:OTHER") })).reason, "bad_si
 assert.equal((await call("/api/me", { init: "garbage" })).s, 401);
 env.DEV_AUTH = "0"; assert.equal((await call("/api/me")).s, 401, "dev header ignored when off"); env.DEV_AUTH = "1";
 
+// standalone app: signed device session reads the same database
+const callTok = async (path, token, body) => {
+  const r = await worker.fetch(new Request("https://x" + path, { method: body ? "POST" : "GET", headers: { "X-Session-Token": token, "Content-Type": "application/json" }, body: body && JSON.stringify(body) }), env);
+  return { s: r.status, ...(await r.json().catch(() => ({}))) };
+};
+const dev = await call("/api/auth/device", { body: {} });
+assert.equal(dev.ok, true, "device session created");
+assert.match(dev.id, /^web:/, "device id is a web account");
+assert.equal((await callTok("/api/me", dev.token)).s, 200, "device token authenticates");
+assert.equal((await call("/api/auth/device", { body: { token: dev.token } })).id, dev.id, "token resumes the same account");
+assert.equal((await callTok("/api/me", dev.token.slice(0, -1) + (dev.token.endsWith("0") ? "1" : "0"))).s, 401, "tampered device token rejected");
+
 // terms: nothing is saved before consent
 assert.equal((await call("/api/profile", { user: "9", body: { name: "بلا موافقة" } })).error, "consent_required", "consent gates the profile");
 assert.equal((await call("/api/consent", { user: "9", body: { version: "old" } })).error, "bad_version");
@@ -118,6 +130,17 @@ assert.equal(rk.rows[0].name, "الصقر");
 assert.deepEqual((await call("/api/me", { user: "4" })).frames, ["free_blue"], "first achievement XP reaches level 2 -> free_blue; gold needs two 1st places, not one round");
 assert.equal((await call("/api/predict", { user: "3", body: { match_id: b, wdl: "1" } })).error, "round_locked", "settled round closed");
 
+// hall of champions: every settled round keeps its top three
+const ch = await call("/api/champions?limit=5", { user: "2" });
+assert.equal(ch.rounds.length, 1, "only settled rounds are listed");
+assert.deepEqual(ch.rounds[0].top.map((x) => x.name), ["الصقر", "سلطان", "نجم"], "champions ordered by round points");
+assert.deepEqual(ch.rounds[0].top.map((x) => x.points), [5, 4, 0]);
+assert.equal(ch.rounds[0].total_goals, 5, "the champion card carries the round total");
+assert.equal(ch.rounds[0].players, 3);
+assert.deepEqual(ch.rounds[0].prizes, [300, 188, 113], "3 participants -> 750 pool split 40/25/15");
+assert.equal(ch.rounds[0].top[0].me, false);
+assert.equal((await call("/api/champions", { user: "4" })).rounds[0].top[0].me, true, "the viewer's own name is flagged");
+
 // admin lists
 const ar = await call("/api/admin/rounds");
 assert.equal(ar.rounds.length, 3); assert.equal(ar.rounds.find((r) => r.id === rd.round_id).players, 3);
@@ -126,6 +149,39 @@ assert.equal((await call("/api/admin/players?q=%D8%B3%D9%84")).players[0].name, 
 assert.equal((await call("/api/admin/round/delete", { body: { round_id: rd.round_id } })).error, "has_picks");
 const empty = await call("/api/admin/round", { body: { tier: "free", title: "x", lock_at: lock, matches: ms } });
 assert.equal((await call("/api/admin/round/delete", { body: { round_id: empty.round_id } })).ok, true);
+
+// the whole round closes together: 30 minutes before the FIRST kickoff
+const sl = await call("/api/admin/round", { body: { tier: "free", title: "إقفال الجولة", lock_at: lock, matches: [
+  { home: "AAA", away: "BBB", kickoff: t0 + 7200 },
+  { home: "CCC", away: "DDD", kickoff: t0 + 600 },
+] } });
+const sv = await call("/api/round?tier=free&id=" + sl.round_id, { user: "2" });
+const early = sv.matches.find((m) => m.kickoff === t0 + 600), late = sv.matches.find((m) => m.kickoff === t0 + 7200);
+assert.equal(sv.round.lock_at, t0 + 600 - 1800, "the round closes 30 minutes before its first kickoff");
+assert.equal(early.locked, true, "a match closes 30 minutes before kickoff");
+assert.equal(late.locked, false, "a later match stays open");
+assert.equal(early.closes_at, t0 + 600 - 1800, "close time is kickoff - 30 minutes");
+assert.equal(late.closes_at, t0 + 7200 - 1800);
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: late.id, wdl: "1" } })).ok, true, "later match still accepts picks");
+assert.equal(sv.round.ends_at, t0 + 7200 + 7200, "round ends two hours after the last kickoff");
+// a round whose first match is still ahead stays open for every match
+const so = await call("/api/admin/round", { body: { tier: "free", title: "مفتوحة", lock_at: t0 + 100000, matches: [
+  { home: "EEE", away: "FFF", kickoff: t0 + 10800 },
+  { home: "GGG", away: "HHH", kickoff: t0 + 14400 },
+] } });
+const sov = await call("/api/round?tier=free&id=" + so.round_id, { user: "2" });
+const o1 = sov.matches.find((m) => m.kickoff === t0 + 10800), o2 = sov.matches.find((m) => m.kickoff === t0 + 14400);
+assert.equal(sov.round.lock_at, t0 + 10800 - 1800);
+assert.equal(o1.locked, false); assert.equal(o2.locked, false);
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: o2.id, wdl: "1" } })).ok, true, "a later match is open while the round is open");
+
+// prize pool: 250 SYP per participant, 40/25/15% to the top three
+const prRank = await call("/api/ranking?tier=pro", { user: "5" });
+assert.equal(prRank.players, 1, "participants are counted from real picks");
+assert.equal(prRank.entry_fee, 250);
+assert.equal(prRank.pool, 250, "pool = participants * 250");
+assert.deepEqual(prRank.prizes, [100, 63, 38], "40/25/15% of the pool");
+assert.equal(prRank.rows[0].me, true);
 
 
 // ---------- real fixtures provider (Highlightly, mocked) ----------
@@ -294,16 +350,24 @@ const erRk = await call("/api/ranking?tier=free&id=" + er.round_id, { user: "2" 
 assert.equal(erRk.rows.find((x) => x.rank === 1).points, 2, "the ranking counts a finished match before the round ends");
 const partial = await call("/api/admin/settle", { body: { round_id: er.round_id, results: [] } });
 assert.deepEqual([partial.settled, partial.pending], [false, 1], "saving partial results does not wait for the whole round");
+assert.equal((await call("/api/total", { user: "2", body: { round_id: er.round_id, guess: 5 } })).ok, true, "total guess saved before the round's last result");
 const one = await call("/api/admin/result", { body: { match_id: mPending.id, hg: 0, ag: 0 } });
 assert.deepEqual([one.ok, one.pending], [true, 0], "a match with no provider id is saved and scored on its own");
-assert.equal((await call("/api/round?tier=free&id=" + er.round_id, { user: "2" })).matches.find((m) => m.id === mPending.id).result.hg, 0);
+assert.equal(one.settled, true, "the last result settles the round by itself");
+assert.equal(one.total_goals, 4, "total goals computed when the last result arrives");
+const erDone = await call("/api/round?tier=free&id=" + er.round_id, { user: "2" });
+assert.equal(erDone.round.status, "settled", "the round is settled without the settle button");
+assert.equal(erDone.matches.find((m) => m.id === mPending.id).result.hg, 0);
+assert.equal((await call("/api/ranking?tier=free&id=" + er.round_id, { user: "2" })).rows.find((x) => x.rank === 1).points, 4, "ranking counts the pick (2) plus the total-goals bonus (2)");
 assert.equal((await call("/api/admin/fixtures?from=2026-11-29&to=2026-12-03", { user: "2" })).s, 403);
 
 // automatic results: the scheduled sync scores a finished match without any admin click
-const ar2 = await call("/api/admin/round", { body: { tier: "free", title: "auto", lock_at: lock, matches: [{ home: "Barcelona", away: "Real Madrid", kickoff: t0 - 7200, ext_id: 501 }] } });
+const ar2 = await call("/api/admin/round", { body: { tier: "free", title: "auto", lock_at: lock, matches: [{ home: "Barcelona", away: "Real Madrid", kickoff: t0 + 7200, ext_id: 501 }] } });
 const av0 = await call("/api/round?tier=free&id=" + ar2.round_id, { user: "2" });
 assert.equal(av0.matches[0].result, null, "no result before the sync runs");
 await call("/api/predict", { user: "2", body: { match_id: av0.matches[0].id, wdl: "1" } });
+// the match has now been played: the scheduled sync must find and score it
+sql.prepare("UPDATE z_matches SET kickoff=? WHERE round_id=?").run(t0 - 7200, ar2.round_id);
 await worker.scheduled({}, env, { waitUntil: () => {} });
 const av1 = await call("/api/round?tier=free&id=" + ar2.round_id, { user: "2" });
 assert.deepEqual(av1.matches[0].result, { hg: 3, ag: 1, corners: null, cards: null, scored: true }, "the sync saved the provider score");
@@ -311,6 +375,13 @@ assert.equal(av1.matches[0].pick.points, 2, "the pick is scored as soon as the m
 assert.equal(av1.round.status, "settled", "the round settles itself once no result is missing");
 assert.equal(av1.round.total_goals, 4);
 assert.equal((await call("/api/ranking?tier=free&id=" + ar2.round_id, { user: "2" })).rows.find((x) => x.rank === 1).points, 2, "the ranking shows the points before the admin settles anything");
+// settling is idempotent: a settled round is refused and a re-run adds nothing twice
+const beforeDup = (await call("/api/ranking?tier=free&id=" + ar2.round_id, { user: "2" })).rows.find((x) => x.rank === 1).points;
+assert.equal((await call("/api/admin/settle", { body: { round_id: ar2.round_id, results: [] } })).error, "already_settled", "a settled round is not settled again");
+assert.equal((await call("/api/admin/result", { body: { match_id: av0.matches[0].id, hg: 3, ag: 1 } })).error, "already_settled", "a result cannot be re-scored after settlement");
+await worker.scheduled({}, env, { waitUntil: () => {} });
+const afterDup = (await call("/api/ranking?tier=free&id=" + ar2.round_id, { user: "2" })).rows.find((x) => x.rank === 1).points;
+assert.equal(afterDup, beforeDup, "re-running the sync never adds points twice");
 
 // ---------- friend challenge ----------
 const ck = Math.floor(Date.now() / 1000) + 6 * 3600;
@@ -426,6 +497,56 @@ await call("/api/challenge/join", { user: "4", body: { code: c4.code } });
 sql.prepare("UPDATE z_challenges SET kickoff=? WHERE id=?").run(t0 - 5, c4.id);
 assert.equal((await call("/api/challenge/state?id=" + c4.id, { user: "4" })).challenge.cancel_reason, "match_started");
 assert.ok((await call("/api/challenge/list", { user: "2" })).challenges.length >= 4);
+
+// ---------- عدّاد الألقاب والإطار الذهبي (محسوبين، غير مخزّنين) ----------
+await call("/api/consent", { user: "6", body: { version: "2026-11-v1" } });
+assert.equal((await call("/api/profile", { user: "6", body: { name: "البطل" } })).ok, true, "title-counter player");
+const KEY6 = encodeURIComponent("البطل");
+const freshT = await call("/api/player?key=" + KEY6, { user: "2" });
+assert.deepEqual(freshT.titles, { titles: 0, podiums: 0, played: 0 }, "a player with no rounds has zeros");
+assert.equal(freshT.frame, null, "no round wins -> no golden frame");
+assert.ok(!freshT.frames.includes("gold"), "gold stays locked below 3 titles");
+assert.deepEqual((await call("/api/me", { user: "6" })).titles, { titles: 0, podiums: 0, played: 0 }, "/api/me exposes the counters too");
+
+// an open (unsettled) round is never counted
+const openRd = await call("/api/admin/round", { body: { tier: "free", title: "مفتوحة", lock_at: lock, matches: [{ home: "OPN", away: "OPA", kickoff: lock }] } });
+const openView = await call("/api/round?tier=free&id=" + openRd.round_id, { user: "6" });
+assert.equal((await call("/api/predict", { user: "6", body: { match_id: openView.matches[0].id, wdl: "1" } })).ok, true);
+assert.deepEqual((await call("/api/player?key=" + KEY6, { user: "2" })).titles, { titles: 0, podiums: 0, played: 0 }, "an open round is not counted");
+
+// settled rounds one by one: the golden frame opens on the third, not before
+const winRound = async (title) => {
+  const w = await call("/api/admin/round", { body: { tier: "free", title, lock_at: lock, matches: [{ home: "WIN", away: "LOS", kickoff: lock }] } });
+  const v = await call("/api/round?tier=free&id=" + w.round_id, { user: "6" });
+  const mid = v.matches[0].id;
+  assert.equal((await call("/api/predict", { user: "6", body: { match_id: mid, wdl: "1" } })).ok, true);
+  assert.equal((await call("/api/predict", { user: "2", body: { match_id: mid, wdl: "2" } })).ok, true);
+  const s = await call("/api/admin/settle", { body: { round_id: w.round_id, results: [{ match_id: mid, hg: 2, ag: 0 }] } });
+  assert.equal(s.settled, true, "round settled: " + title);
+  return w.round_id;
+};
+const t2before = (await call("/api/me", { user: "2" })).titles;
+await winRound("لقب 1"); await winRound("لقب 2");
+const twoT = await call("/api/player?key=" + KEY6, { user: "6" });
+assert.deepEqual(twoT.titles, { titles: 2, podiums: 2, played: 2 }, "two wins counted, the open round excluded");
+assert.equal(twoT.frame, null, "two titles are not enough for the golden frame");
+assert.ok(!twoT.frames.includes("gold"));
+assert.equal((await call("/api/profile", { user: "6", body: { frame: "gold" } })).error, "frame_locked", "gold cannot be picked below 3 titles");
+const r3 = await winRound("لقب 3");
+const threeT = await call("/api/player?key=" + KEY6, { user: "6" });
+assert.deepEqual(threeT.titles, { titles: 3, podiums: 3, played: 3 }, "three wins counted");
+assert.ok(threeT.frames.includes("gold"), "the golden frame opens automatically at 3 titles");
+assert.equal(threeT.frame, "gold", "and it shows on the card without being picked");
+const meT = await call("/api/me", { user: "6" });
+assert.ok(meT.frames.includes("gold"), "/api/me offers the golden frame");
+assert.equal(meT.player.frame, "gold");
+assert.equal((await call("/api/profile", { user: "6", body: { frame: "gold" } })).ok, true, "the player can now select it");
+assert.equal(sql.prepare("SELECT COUNT(*) n FROM z_awards WHERE tg=? AND frame='gold'").get("6").n, 0, "the title frame is computed, never written to z_awards");
+const rank3 = await call("/api/ranking?tier=free&id=" + r3, { user: "6" });
+assert.equal(rank3.rows.find((x) => x.me).frame, "gold", "the golden frame follows the player into the ranking");
+const t2after = (await call("/api/me", { user: "2" })).titles;
+assert.equal(t2after.titles, t2before.titles, "three second places add no titles");
+assert.equal(t2after.podiums, t2before.podiums + 3, "but each second place adds one podium");
 
 // not found / assets
 assert.equal((await call("/api/nope")).s, 404);

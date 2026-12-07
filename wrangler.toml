@@ -6,6 +6,10 @@ compatibility_date = "2026-09-14"
 [triggers]
 crons = ["*/10 * * * *"]
 
+# PRO and VIP are open for subscribers.
+[vars]
+PAID_OPEN = "1"
+
 [assets]
 binding = "ASSETS"
 directory = "./public"

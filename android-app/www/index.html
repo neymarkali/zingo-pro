@@ -25,9 +25,17 @@
   </header>
 
   <div id="tiers" class="tiers" hidden>
-    <button data-tier="free" class="tier on">المجاني</button>
+    <button data-tier="free" class="tier on">FREE</button>
     <button data-tier="pro" class="tier">PRO</button>
-    <button data-tier="vip" class="tier">VIP</button>
+    <button data-tier="vip" class="tier vipsw">VIP<span class="diatag">◆ DIAMOND</span></button>
+  </div>
+
+  <!-- cinematic overlay -->
+  <div id="cine" class="cine" hidden>
+    <canvas id="cv"></canvas>
+    <div id="fl" class="flare"></div>
+    <div id="tt" class="cine-title"></div>
+    <button id="skip" class="skip">تخطي ›</button>
   </div>
 
   <main id="screen" class="screen" aria-live="polite">

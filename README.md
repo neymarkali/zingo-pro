@@ -6,7 +6,7 @@ Telegram Mini App: Free / Pro / VIP football prediction competitions.
 - Old code: tag `legacy-before-rebuild`.
 
 ## API (worker.js)
-Auth: Telegram `initData` (HMAC) in `X-Telegram-Init-Data`. Tables are created automatically (`z_*`, no clash with the legacy ones).
+Auth: Telegram `initData` (HMAC) in `X-Telegram-Init-Data`, or a signed device session in `X-Session-Token` for the standalone Android/PWA build (`POST /api/auth/device`). Both read and write the same D1 database. Tables are created automatically (`z_*`, no clash with the legacy ones).
 - `GET /api/me`, `POST /api/profile` (name 30-day lock, emblem, frame)
 - `GET /api/round?tier=free|pro|vip`, `POST /api/predict` (a pick can be edited until the round locks; one boost per round), `POST /api/total`, `GET /api/ranking?tier=`
 - Friend challenge (تحدي الصديق, free for everyone): `GET /api/challenge/options`, `GET /api/challenge/list`, `GET /api/challenge/state?id=|?code=`, `POST /api/challenge/create`, `/join`, `/pick`, `/captain`, `/lock`, `/abandon`
@@ -21,6 +21,17 @@ Set `HIGHLIGHTLY_KEY` as a Worker secret (Dashboard → Settings → Variables a
 - Ratings: `GET /box-score/{id}` writes `matchRating` and the player photo into `z_match_lineups`; `GET /matches/{id}` writes the final score. A challenge settles once every pick is rated.
 - Free plan is 100 requests/day: everything is cached in the Workers cache and in D1, and `/api/health` reports `highlightly: true|false`.
 
+## Outbound webhooks (Svix)
+Key events go out through [Svix](https://docs.svix.com/quickstart) (`webhooks.js`): the Worker makes one API call per event, Svix signs it to the Standard Webhooks spec and handles delivery, retries and the delivery log.
+- Set `SVIX_API_KEY` as a Worker secret (`wrangler secret put SVIX_API_KEY`); empty in `.env.example`. `SVIX_APP_ID` is optional (default `zingo-pro`). Without a key nothing is sent and the API behaves exactly as before.
+- Events: `pick.saved` (a pick was saved or changed — channel `player:<tg>`) and `round.settled` (a round was fully scored, with the round's points table — channel `round:<id>`, one message per round).
+- The Svix application and both event types are created on the first send. Add the receiving endpoints (and their subscriptions) for that application in the Svix dashboard — they get every event, signed, with retries.
+
+## Visual check (Browserless)
+`browserless_check.mjs` opens the deployed Mini App in a [Browserless](https://docs.browserless.io/baas/quick-start) managed browser over CDP (`puppeteer-core` → `wss://production-sfo.browserless.io`) and writes `artifacts/browserless-check.png` at phone size, next to the existing `artifacts/app-*.png` captures. No local Chrome is downloaded or launched.
+- Token: copy `.env.example` to `.env.local` and fill `BROWSERLESS_TOKEN` (from the Browserless dashboard); `.env.local` is git-ignored and never committed. Empty in `.env.example`.
+- Run: `npm ci` once, then `npm run check:ui`. A different page: `node browserless_check.mjs https://...`. Without a token the script exits with an error and nothing else in the app is affected.
+
 ## Rules the API enforces
 - Nothing is saved before the player accepts the terms version (`POST /api/consent`), including the profile.
 - Picks and the total-goals guess stay editable until `lock_at`; after that the round is closed. Re-saving never grants the save XP twice.
@@ -33,4 +44,4 @@ Set `HIGHLIGHTLY_KEY` as a Worker secret (Dashboard → Settings → Variables a
 - Challenge points are the match ratings from the provider; the captain counts twice. A player who did not play is replaced by the substitute who came on in his position, and scores zero when there is none. Results wait until every rating is in, and challenges never enter the weekly ranking or grant XP.
 
 ## Tests
-`node --experimental-sqlite test/api.test.mjs` (Node 22+, D1 emulated with node:sqlite). The suite covers Telegram signature auth, the consent gate, names, frames, tier gating, boost, settlement and the football API stubs, and it passes as of this commit.
+`npm ci` once, then `npm test` / `node --experimental-sqlite test/api.test.mjs` (Node 22+, D1 emulated with node:sqlite). The suite covers Telegram signature auth, the consent gate, names, frames, tier gating, boost, settlement and the football API stubs, and it passes as of this commit.

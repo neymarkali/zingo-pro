@@ -216,6 +216,17 @@ async function settleIfReady(env, ch) {
   const winner = aTotal > bTotal ? "a" : bTotal > aTotal ? "b" : "draw";
   await env.DB.prepare("UPDATE z_challenges SET status='settled', a_total=?, b_total=?, winner=? WHERE id=?")
     .bind(aTotal, bTotal, winner, ch.id).run();
+  // rank points for the challenge (separate from weekly ranking / XP)
+  try {
+    const season = (d => { const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); const day = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - day); const y = new Date(Date.UTC(t.getUTCFullYear(), 0, 1)); const w = Math.ceil(((t - y) / 86400000 + 1) / 7); return t.getUTCFullYear() + "-W" + String(w).padStart(2, "0"); })(new Date());
+    const upsert = async (tg, amt) => {
+      const r = await env.DB.prepare("SELECT rp FROM z_ranks WHERE tg=? AND season=?").bind(tg, season).first();
+      const cur = r ? Number(r.rp) : 0;
+      await env.DB.prepare("INSERT INTO z_ranks (tg,season,rp,updated_at) VALUES (?,?,?,?) ON CONFLICT(tg,season) DO UPDATE SET rp=excluded.rp, updated_at=excluded.updated_at").bind(tg, season, cur + amt, Math.floor(Date.now() / 1000)).run();
+    };
+    if (winner === "draw") { await upsert(ch.a_tg, 25); await upsert(ch.b_tg, 25); }
+    else { await upsert(winner === "a" ? ch.a_tg : ch.b_tg, 50); await upsert(winner === "a" ? ch.b_tg : ch.a_tg, 10); }
+  } catch (e) { /* best-effort */ }
   return load(env, ch.id);
 }
 

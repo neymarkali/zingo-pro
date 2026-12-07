@@ -5,6 +5,12 @@
   --line: rgba(255, 255, 255, 0.09);
   --gold: #ffd86b;
   --gold2: #b8862b;
+}
+/* per-tier accent (FREE blue / PRO gold / VIP diamond) */
+:root[data-tier="free"] { --gold:#5ac8ff; --gold2:#2196e8; }
+:root[data-tier="pro"] { --gold:#e6bf4d; --gold2:#b8862b; }
+:root[data-tier="vip"] { --gold:#eaf3ff; --gold2:#a9bccf; }
+:root {
   --ice: #8fe8ff;
   --text: #f3f7ff;
   --mute: #94a7c6;
@@ -247,3 +253,35 @@ body {
 .phone-box .total input { direction: ltr; text-align: right; }
 .sep { text-align: center; font-size: 12px; color: var(--mute); margin: 16px 0 2px; }
 .link { word-break: break-all; color: var(--gold); }
+
+/* ---------- Press feedback sparks ---------- */
+.pfx { position: fixed; pointer-events: none; z-index: 9999; transform: translate(-50%, -50%); }
+.pfx i { position: absolute; left: 0; top: 0; width: var(--s, 4px); height: var(--s, 4px); background: var(--c, #fff); border-radius: 50%; animation: pfx 700ms ease-out forwards; }
+.pfx i::before { content: ''; position: absolute; inset: 0; background: inherit; filter: blur(2px); opacity: .6; }
+@keyframes pfx { 0% { transform: translate(0,0) scale(1); opacity: 1; } 100% { transform: translate(calc(cos(var(--r,0))*var(--d,30px)), calc(sin(var(--r,0))*var(--d,30px))) scale(0); opacity: 0; } }
+.pfx.pro i { border-radius: 1px; }
+.pfx.vip i { box-shadow: 0 0 6px var(--c); }
+
+/* ---------- World card ---------- */
+.wc { padding: 12px 14px; overflow: hidden; position: relative; }
+.wc-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.wc-k { font: 800 10px/1 sans-serif; letter-spacing: .3em; direction: ltr; color: var(--gold); opacity: .9; }
+.wc-d { font: 800 9px/1 sans-serif; letter-spacing: .16em; direction: ltr; padding: 3px 8px; border-radius: 999px; color: #0a1220; background: linear-gradient(135deg, #fff, #dfeaff 50%, #a9c0d8); box-shadow: 0 0 12px rgba(220,240,255,.7); }
+.wc-g { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.wc-t { text-align: center; padding: 8px 4px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--line); }
+.wc-t b { display: block; font: 800 20px/1.1 sans-serif; color: var(--gold); direction: ltr; }
+.wc-t span { display: block; font-size: 10.5px; color: var(--mute); margin-top: 2px; }
+.wc-c { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 6px; }
+.wc-c span { font-size: 10.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--gold); }
+
+/* ---------- Tier button diamond tag ---------- */
+.tier.vipsw { position: relative; padding-top: 18px; }
+.tier .diatag { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); font: 800 8px/1 sans-serif; letter-spacing: .12em; padding: 2px 6px; border-radius: 999px; color: #0a1220; background: linear-gradient(135deg, #fff, #dfeaff 50%, #a9c0d8); box-shadow: 0 0 8px rgba(220,240,255,.6); white-space: nowrap; }
+
+/* ---------- Cinematic overlay ---------- */
+.cine { position: fixed; inset: 0; z-index: 10000; display: none; }
+.cine.on { display: block; }
+.cine canvas { width: 100%; height: 100%; display: block; }
+.cine .flare { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; opacity: 0; transition: opacity .2s; background: radial-gradient(circle at 50% 42%, rgba(255,255,255,.9), transparent 60%); }
+.cine .cine-title { position: absolute; top: 42%; left: 50%; transform: translate(-50%, -50%) scale(.8); font: italic 800 22vw/1 sans-serif; letter-spacing: .05em; color: #fff; text-shadow: 0 0 40px currentColor; opacity: 0; pointer-events: none; white-space: nowrap; }
+.cine .skip { position: absolute; top: 16px; right: 16px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.3); background: rgba(0,0,0,.4); color: #fff; font-size: 12px; cursor: pointer; }
