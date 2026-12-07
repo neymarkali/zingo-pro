@@ -210,13 +210,24 @@ body {
 
 /* achievements */
 .ach-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }
-.ach-cell { background: rgba(255,255,255,0.04); border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
+.ach-cell {
+  display: block; width: 100%; text-align: right; font-family: inherit; color: var(--text); cursor: pointer;
+  background: rgba(255,255,255,0.04); border: 1px solid var(--line); border-radius: 12px; padding: 10px;
+}
+.ach-cell:active { filter: brightness(1.1); }
 .ach-cell.on { border-color: rgba(87,217,154,0.45); background: rgba(87,217,154,0.06); }
 .ach-icon { font-size: 22px; color: var(--gold); }
 .ach-name { font-weight: 800; font-size: 12px; margin: 4px 0; }
 .ach-bar { height: 4px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; margin: 4px 0; }
 .ach-fill { height: 100%; background: linear-gradient(90deg, var(--gold), var(--gold2)); }
 .ach-how { font-size: 10px; color: var(--mute); line-height: 1.4; }
+.ach-more { font-size: 10px; color: var(--gold); margin-top: 6px; opacity: 0.85; }
+
+/* bottom sheet content: subscription offer + achievement details */
+.ach-big { font-size: 44px; color: var(--gold); text-align: center; margin: 0 0 4px; }
+.perks { margin: 12px 0 6px; display: grid; gap: 6px; }
+.perk { font-size: 13px; color: var(--text); }
+.sheet-card > .btn { display: block; width: 100%; text-align: center; margin-top: 10px; text-decoration: none; box-sizing: border-box; }
 
 /* onboarding sheet */
 .sheet { position: fixed; inset: 0; z-index: 40; background: rgba(5, 8, 15, 0.92); display: grid; place-items: center; padding: 20px; }
@@ -229,7 +240,7 @@ body {
 }
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 12px; color: var(--mute); margin: 14px 0 18px; line-height: 1.7; }
 .check input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--gold); }
-#ob-go { width: 100%; }
+#ob-go { width: 100%; margin-top: 0; }
 
 /* phone login (code arrives on Telegram) */
 .phone-box { margin-top: 8px; }

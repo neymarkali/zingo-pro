@@ -65,14 +65,14 @@ const LOCAL_FRAMES = [
 
 /* ---------- achievements (8) with how-to-earn ---------- */
 const ACH_INFO = {
-  first:     { icon:'★', how:'احفظ توقعاً واحداً' },
-  correct10: { icon:'✔', how:'10 توقعات صحيحة بالمجمل' },
-  streak7:   { icon:'⚡', how:'7 توقعات صحيحة متتالية' },
-  fullWeek:  { icon:'◆', how:'توقع كل مباريات أسبوع و80% صحيحة' },
-  rank1x2:   { icon:'♛', how:'المركز الأول بالترتيب الأسبوعي مرتين' },
-  exact3:    { icon:'✦', how:'3 نتائج دقيقة صحيحة' },
-  weeks10:   { icon:'❖', how:'10 أسابيع متتالية مع نقطة كل أسبوع' },
-  legend:    { icon:'✺', how:'3 مرات first أو 500 نقطة + 4 مرات top5' },
+  first:     { icon:'★', name:'أول توقع', how:'احفظ توقعاً واحداً' },
+  correct10: { icon:'✔', name:'10 توقعات صحيحة', how:'10 توقعات صحيحة بالمجمل' },
+  streak7:   { icon:'⚡', name:'سلسلة 7 فوز', how:'7 توقعات صحيحة متتالية' },
+  fullWeek:  { icon:'◆', name:'أسبوع كامل', how:'توقع كل مباريات أسبوع و80% صحيحة' },
+  rank1x2:   { icon:'♛', name:'المركز الأول مرتين', how:'المركز الأول بالترتيب الأسبوعي مرتين' },
+  exact3:    { icon:'✦', name:'نتيجة دقيقة', how:'3 نتائج دقيقة صحيحة' },
+  weeks10:   { icon:'❖', name:'10 أسابيع', how:'10 أسابيع متتالية مع نقطة كل أسبوع' },
+  legend:    { icon:'✺', name:'أسطورة زينغو', how:'المركز الأول 3 مرات، أو 500 نقطة مع 4 مرات ضمن أفضل 5' },
 };
 
 /* ---------- notifications: local notifications when packaged, in-app toast otherwise ---------- */
@@ -213,6 +213,7 @@ async function boot() {
 
 async function refresh(silent) {
   if (!silent) net(navigator.onLine);
+  if (!tierOpen(S.tier)) { S.round = null; S.ranking = null; render(); return; }
   const tasks = [];
   tasks.push(load("round:" + S.tier, () => api.round(S.tier)).then((r) => { S.round = r.data; if (r.stale) S.stale = true; }));
   if (S.tab === "ranking" || S.tab === "matches") {
@@ -223,7 +224,9 @@ async function refresh(silent) {
   }
   const done = await Promise.allSettled(tasks);
   const failed = done.find((d) => d.status === "rejected");
-  net(!failed);
+  // a locked PRO/VIP section answers 403, that is not a connection problem
+  const offline = failed && failed.reason && (failed.reason.status === 0 || failed.reason.code === "offline");
+  net(!offline);
   render();
   const round = S.round && S.round.round;
   if (round) {
@@ -354,13 +357,24 @@ function render() {
   screen.replaceChildren();
   if (!S.round && !S.ranking && !S.champions) return;
   if (S.stale) screen.append(el("p", "muted small", "بتشوف آخر نسخة محفوظة — في مشكلة بالاتصال."));
-  if (S.tab === "matches") renderMatches(screen);
-  if (S.tab === "ranking") renderRanking(screen);
+  if (S.tab === "matches") { if (tierOpen(S.tier)) renderMatches(screen); else renderTierLock(screen); }
+  if (S.tab === "ranking") { if (tierOpen(S.tier)) renderRanking(screen); else renderTierLock(screen); }
   if (S.tab === "champions") renderChampions(screen);
   if (S.tab === "me") renderMe(screen);
 }
 
 const fmtTime = (ts) => new Date(ts * 1000).toLocaleString("ar", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
+function renderTierLock(screen) {
+  const label = tierName(S.tier);
+  const card = el("div", "card");
+  card.append(el("div", "section-title", "مسابقة " + label));
+  card.append(el("div", "muted", "عذراً، لست مشتركاً بـ " + label + " — هالمسابقة للمشتركين بس."));
+  const b = el("button", "btn primary", "عرض الاشتراك");
+  b.onclick = () => showSubscribe(S.tier);
+  card.append(b);
+  screen.append(card);
+}
 
 function renderMatches(screen) {
   const r = S.round && S.round.round;
@@ -527,6 +541,78 @@ function renderChampions(screen) {
   }
 }
 
+/* ---------- access: PRO/VIP need a subscription (same rule as the bot) ---------- */
+function access() {
+  return (S.me && S.me.access) || { pro: false, vip: false, admin: false };
+}
+function tierOpen(tier) {
+  if (tier === "free") return true;
+  const acc = access();
+  return !!(acc.admin || acc[tier]);
+}
+const tierName = (tier) => (tier === "vip" ? "VIP" : tier === "pro" ? "PRO" : "المجاني");
+
+/* ---------- bottom sheet: achievement details and the subscription offer ---------- */
+function openSheet(build) {
+  const sheet = el("div", "sheet");
+  const card = el("div", "sheet-card");
+  const close = () => sheet.remove();
+  build(card, close);
+  sheet.append(card);
+  sheet.onclick = (e) => { if (e.target === sheet) close(); };
+  document.body.append(sheet);
+  return sheet;
+}
+
+function showSubscribe(tier) {
+  const label = tierName(tier);
+  openSheet((card, close) => {
+    card.append(el("div", "logo big", "ZINGO " + label));
+    card.append(el("p", "muted", "عذراً، لست مشتركاً بـ " + label + " — هالمسابقة للمشتركين بس."));
+    const perks = tier === "vip"
+      ? ["جولة VIP كل أسبوع", "كل مزايا PRO", "دبل شانسا (1X · 12 · X2)", "نقاط ذكية على قوة الفريقين", "إطارات وجوائز VIP"]
+      : ["جولة PRO كل أسبوع", "نتيجة دقيقة (1-0 · 2-1 …)", "بوست يضاعف نقاطك", "إطارات PRO"];
+    const list = el("div", "perks");
+    for (const t of perks) list.append(el("div", "perk", "• " + t));
+    card.append(list);
+    card.append(el("p", "small muted", "الاشتراك بينفعّل من إدارة زينغو — اطلب الاشتراك من البوت وبيردّوا عليك."));
+    const go = el("a", "btn primary", "اطلب الاشتراك");
+    go.href = "https://t.me/ZINGOCOMPETITIONBOT";
+    go.target = "_blank";
+    go.rel = "noopener";
+    card.append(go);
+    const later = el("button", "btn", "بعدين");
+    later.onclick = close;
+    card.append(later);
+  });
+}
+
+function showAchievement(a) {
+  const info = ACH_INFO[a.id] || { icon: "★", name: a.name, how: "" };
+  const name = a.name || info.name || a.id;
+  const pct = Math.round((a.progress || 0) * 100);
+  openSheet((card, close) => {
+    card.append(el("div", "ach-big", info.icon || "★"));
+    card.append(el("div", "logo big", name));
+    card.append(el("div", "badge" + (a.unlocked ? " done" : ""), a.unlocked ? "مفتوح ✅" : "بعدك ما فتحته"));
+    card.append(el("div", "small muted", "المطلوب: " + (info.how || "—")));
+    if (!a.unknown) {
+      const bar = el("div", "ach-bar");
+      const fill = el("div", "ach-fill");
+      fill.style.width = pct + "%";
+      bar.append(fill);
+      card.append(bar);
+      card.append(el("div", "small muted", "تقدمك: " + pct + "%"));
+    } else {
+      card.append(el("div", "small muted", "التقدم بيبين لما يكون في اتصال."));
+    }
+    if (a.unlocked) card.append(el("div", "small gold", "الإنجاز محسوب على حسابك — بيفتح إطارات ويضيف XP."));
+    const ok = el("button", "btn primary", "تمام");
+    ok.onclick = close;
+    card.append(ok);
+  });
+}
+
 function crestUrl(p) {
   const embIdx = (p && typeof p.emblem === "number") ? p.emblem : 0;
   return CLUBS[embIdx] ? CLUBS[embIdx].logo : "";
@@ -674,24 +760,30 @@ function renderMe(screen) {
   frCard.append(frGrid);
   screen.append(frCard);
 
-  // achievements
+  // achievements: every tile opens its requirement and progress
   const achCard = el("div", "card");
-  const achs = (me.achievements && me.achievements.length) ? me.achievements : [];
-  const got = achs.filter((a) => a.unlocked).length;
-  achCard.append(el("div", "section-title", "الإنجازات (" + got + " / " + achs.length + ")"));
+  const real = (me.achievements && me.achievements.length) ? me.achievements : null;
+  const achs = real || Object.keys(ACH_INFO).map((id) => ({ id, name: ACH_INFO[id].name, unlocked: false, progress: 0, unknown: true }));
+  const got = real ? real.filter((a) => a.unlocked).length : 0;
+  achCard.append(el("div", "section-title", real ? "الإنجازات (" + got + " / " + achs.length + ")" : "الإنجازات"));
   const achGrid = el("div", "ach-grid");
   achs.forEach((a) => {
-    const info = ACH_INFO[a.id] || { icon: "★", how: "" };
-    const cell = el("div", "ach-cell" + (a.unlocked ? " on" : ""));
-    cell.append(el("div", "ach-icon", info.icon));
-    cell.append(el("div", "ach-name", a.name));
-    const prog = Math.round((a.progress || 0) * 100);
-    const bar = el("div", "ach-bar");
-    const fill = el("div", "ach-fill");
-    fill.style.width = prog + "%";
-    bar.append(fill);
-    cell.append(bar);
-    cell.append(el("div", "ach-how", info.how));
+    const info = ACH_INFO[a.id] || { icon: "★", name: a.name, how: "" };
+    const cell = el("button", "ach-cell" + (a.unlocked ? " on" : ""));
+    cell.type = "button";
+    cell.append(el("div", "ach-icon", info.icon || "★"));
+    cell.append(el("div", "ach-name", a.name || info.name || a.id));
+    if (!a.unknown) {
+      const prog = Math.round((a.progress || 0) * 100);
+      const bar = el("div", "ach-bar");
+      const fill = el("div", "ach-fill");
+      fill.style.width = prog + "%";
+      bar.append(fill);
+      cell.append(bar);
+    }
+    cell.append(el("div", "ach-how", info.how || ""));
+    cell.append(el("div", "ach-more", "التفاصيل ›"));
+    cell.onclick = () => showAchievement(a);
     achGrid.append(cell);
   });
   achCard.append(achGrid);
@@ -780,6 +872,9 @@ function renderMe(screen) {
 /* ---------- events ---------- */
 document.querySelectorAll(".tier").forEach((b) => {
   b.onclick = async () => {
+    const next = b.dataset.tier;
+    // a player who is not subscribed gets the subscription offer instead of an empty PRO/VIP tab
+    if (!tierOpen(next)) { showSubscribe(next); return; }
     document.querySelectorAll(".tier").forEach((x) => x.classList.remove("on"));
     b.classList.add("on");
     S.tier = b.dataset.tier;
