@@ -422,8 +422,10 @@ function renderMatches(screen) {
   if (S.round.total && S.round.total.points != null) total.append(el("div", "saved", "نقاطك بالتوقع: " + S.round.total.points));
   screen.append(total);
 
-  screen.append(el("div", "section-title", "المباريات (" + S.round.matches.length + ")"));
-  for (const m of S.round.matches) screen.append(matchCard(m));
+  // a match that ended (and was scored) drops to the bottom; the next one takes its place on top
+  const ms = [...S.round.matches].sort((a, b) => (a.result ? 1 : 0) - (b.result ? 1 : 0) || a.kickoff - b.kickoff || a.id - b.id);
+  screen.append(el("div", "section-title", "المباريات (" + ms.length + ")"));
+  for (const m of ms) screen.append(matchCard(m));
 }
 
 function pickOf(m) {

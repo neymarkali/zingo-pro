@@ -621,7 +621,8 @@ async function getRound(env, user, tier, roundId) {
     ? await env.DB.prepare("SELECT * FROM z_rounds WHERE id=? AND tier=?").bind(roundId, tier).first()
     : await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? ORDER BY (status='open') DESC, id DESC LIMIT 1").bind(tier).first();
   if (!r) return json({ ok: true, round: null });
-  const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? ORDER BY kickoff,id").bind(r.id).all()).results || [];
+  // matches without a result first (earliest kickoff on top); a scored match sinks to the bottom
+  const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? ORDER BY (hg IS NOT NULL AND ag IS NOT NULL), kickoff, id").bind(r.id).all()).results || [];
   const endsAt = (ms.length ? Math.max(...ms.map((m) => Number(m.kickoff))) : Number(r.lock_at)) + ROUND_END_AFTER;
   const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE tg=? AND round_id=?").bind(user.id, r.id).all()).results || [];
   const tot = await env.DB.prepare("SELECT guess,points FROM z_totals WHERE tg=? AND round_id=?").bind(user.id, r.id).first();
@@ -996,7 +997,7 @@ async function adminRounds(env) {
   const rs = (await env.DB.prepare("SELECT * FROM z_rounds ORDER BY id DESC LIMIT 12").all()).results || [];
   const out = [];
   for (const r of rs) {
-    const ms = (await env.DB.prepare("SELECT id,home,away,kickoff,hg,ag,corners,cards,scored FROM z_matches WHERE round_id=? ORDER BY kickoff,id").bind(r.id).all()).results || [];
+    const ms = (await env.DB.prepare("SELECT id,home,away,kickoff,hg,ag,corners,cards,scored FROM z_matches WHERE round_id=? ORDER BY (hg IS NOT NULL AND ag IS NOT NULL), kickoff, id").bind(r.id).all()).results || [];
     const c = await env.DB.prepare("SELECT COUNT(DISTINCT tg) n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
     out.push({ id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, status: r.status, total_goals: r.total_goals, players: c ? c.n : 0, matches: ms });
   }

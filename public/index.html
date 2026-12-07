@@ -79,8 +79,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .team b{display:block;font-size:12px;font-weight:700;margin-top:2px}
 .crest{width:40px;height:40px;margin:0 auto;display:block;filter:drop-shadow(0 3px 6px rgba(0,0,0,.5));border-radius:6px;object-fit:contain;background:rgba(255,255,255,.06)}
 .ko{font:800 18px/1 var(--f-logo);direction:ltr;color:var(--accent2)}
-/* the card mirrors the pitch: home team on the right, so its goals sit on the right too */
-.sc{display:inline-flex;align-items:baseline;gap:7px;direction:rtl}
+/* the score is one LTR token (2 - 1) so an RTL card never flips the two numbers */
+.sc{display:inline-flex;align-items:baseline;gap:7px;direction:ltr;unicode-bidi:isolate}
 .sc i{font-style:normal;opacity:.6}
 .mk{border-top:1px dashed var(--line);padding-top:7px}
 .mk .t{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--mute);margin-bottom:5px;font-weight:700}
@@ -772,6 +772,8 @@ async function loadRound(tier){
   if(!r.round){MATCHES=[];S.roundId=null;return}
   S.roundId=r.round.id;S.roundTitle=r.round.title;LOCK_AT=r.round.lock_at*1000;
   MATCHES=r.matches.map(m=>({id:m.id,h:m.home,a:m.away,hc:m.home_crest||null,ac:m.away_crest||null,t:fmtKO(m.kickoff),kt:m.kickoff,res:!!m.result,r:m.result||null,pt:m.pick&&m.pick.points!=null?m.pick.points:null,cor:m.cor_line,car:m.car_line,sp:m.points,sh:m.share||null}));
+  // a match that ended (and was scored) drops to the bottom; the next one takes its place on top
+  MATCHES.sort((a,b)=>(a.res?1:0)-(b.res?1:0)||a.kt-b.kt||a.id-b.id);
   r.matches.forEach(m=>{if(!m.pick)return;S.saved[m.id]=true;const q={};for(const k of ['wdl','btts','cor','car','dc','combo','ex'])if(m.pick[k])q[k]=m.pick[k];if(q.combo){delete q.wdl;delete q.btts}S.picks[m.id]=q;if(m.pick.boost)S.boost=m.id});
   if(r.total)S.tg={v:r.total.guess,saved:true};
 }
