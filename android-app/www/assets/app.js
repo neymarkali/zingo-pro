@@ -52,13 +52,15 @@ const CLUBS = [
 ];
 
 /* ---------- local frames (6 image frames) ---------- */
+// hole = القطر الفارغ في وسط الإطار كنسبة من عرض الصورة (الوسط شفاف، فتبين الصورة تحته)
+const FRAME_HOLE = 0.72; // نسبة القطر الفارغ اللي بدنا ياها حول الصورة
 const LOCAL_FRAMES = [
- {id:'frame-blue', name:'إطار أزرق', src:'./assets/frames/frame-blue.jpg'},
- {id:'frame-bronze', name:'إطار برونزي', src:'./assets/frames/frame-bronze.jpg'},
- {id:'frame-gold', name:'الإطار الذهبي', src:'./assets/frames/frame-gold.jpg'},
- {id:'frame-crystal', name:'بلّور الجليد', src:'./assets/frames/frame-crystal.jpg'},
- {id:'frame-crown', name:'تاج الياقوت', src:'./assets/frames/frame-crown.jpg'},
- {id:'frame-kasi', name:'الكاسي', src:'./assets/frames/frame-kasi.jpg'},
+ {id:'frame-blue', name:'إطار أزرق', src:'./assets/frames/frame-blue.png', hole:0.70},
+ {id:'frame-bronze', name:'إطار برونزي', src:'./assets/frames/frame-bronze.png', hole:0.65},
+ {id:'frame-gold', name:'الإطار الذهبي', src:'./assets/frames/frame-gold.png', hole:0.62},
+ {id:'frame-crystal', name:'بلّور الجليد', src:'./assets/frames/frame-crystal.png', hole:0.55},
+ {id:'frame-crown', name:'تاج الياقوت', src:'./assets/frames/frame-crown.png', hole:0.57},
+ {id:'frame-kasi', name:'الكاسي', src:'./assets/frames/frame-kasi.png', hole:0.51},
 ];
 
 /* ---------- achievements (8) with how-to-earn ---------- */
@@ -525,12 +527,22 @@ function renderChampions(screen) {
   }
 }
 
-function avatarNode(p, size) {
-  const wrap = el("div", "avatar-wrap");
-  const av = el("span", "avatar" + (p && p.frame === "gold" ? " gold" : ""), (p && p.name ? p.name : "?").slice(0, 2));
-  // emblem (club crest) as background image
+function crestUrl(p) {
   const embIdx = (p && typeof p.emblem === "number") ? p.emblem : 0;
-  const crest = CLUBS[embIdx] ? CLUBS[embIdx].logo : "";
+  return CLUBS[embIdx] ? CLUBS[embIdx].logo : "";
+}
+
+function avatarNode(p, size) {
+  const s = size || 44;
+  const wrap = el("div", "avatar-wrap");
+  wrap.style.width = s + "px";
+  wrap.style.height = s + "px";
+  const av = el("span", "avatar" + (p && p.frame === "gold" ? " gold" : ""), (p && p.name ? p.name : "?").slice(0, 2));
+  av.style.width = s + "px";
+  av.style.height = s + "px";
+  av.style.fontSize = Math.round(s * 0.34) + "px";
+  // emblem (club crest) as background image
+  const crest = crestUrl(p);
   if (crest) {
     av.style.backgroundImage = "url(" + crest + ")";
     av.style.backgroundSize = "cover";
@@ -538,13 +550,14 @@ function avatarNode(p, size) {
     av.textContent = "";
   }
   wrap.append(av);
-  // local frame overlay
+  // local frame overlay: a ring with a transparent middle, so the crest stays visible
   if (S.localFrame) {
     const fr = LOCAL_FRAMES.find((f) => f.id === S.localFrame);
     if (fr) {
       const img = el("img", "frame-overlay");
       img.src = fr.src;
       img.alt = fr.name;
+      img.style.width = ((FRAME_HOLE / (fr.hole || FRAME_HOLE)) * 100).toFixed(0) + "%";
       wrap.append(img);
     }
   }
@@ -554,6 +567,7 @@ function avatarNode(p, size) {
 function renderMe(screen) {
   const me = S.me || {};
   const p = me.player || {};
+  const crest = crestUrl(p);
   const t = me.titles || { titles: 0, podiums: 0, played: 0 };
   const lvl = (me.level && me.level.level) || 1;
   const xp = (me.level && me.level.xp) || 0;
@@ -561,11 +575,16 @@ function renderMe(screen) {
   // profile card
   const card = el("div", "card");
   const row = el("div", "rank-row me");
-  row.append(avatarNode(p));
+  row.append(avatarNode(p, 64));
   const box = el("span", "nm");
   box.append(el("div", null, p.name || "بلا اسم"));
   box.append(el("div", "small muted", "المستوى " + lvl + " · " + xp + " XP"));
-  if (me.rank) box.append(el("div", "small muted", "الرتبة: " + me.rank));
+  if (me.rank && typeof me.rank === "object") {
+    const div = me.rank.division ? " " + me.rank.division : "";
+    box.append(el("div", "small muted", "الرتبة: " + (me.rank.name || me.rank.tier) + div + " · " + (me.rank.rp || 0) + " RP"));
+  } else if (me.rank) {
+    box.append(el("div", "small muted", "الرتبة: " + me.rank));
+  }
   row.append(box);
   card.append(row);
 
@@ -640,8 +659,13 @@ function renderMe(screen) {
   frGrid.append(noneBtn);
   LOCAL_FRAMES.forEach((fr) => {
     const b = el("button", "pick-item" + (S.localFrame === fr.id ? " on" : ""));
+    // معاينة: الشعار تحت فتحة الإطار
+    if (crest) {
+      b.style.backgroundImage = "url(" + crest + ")";
+      b.style.backgroundSize = Math.round((fr.hole || 0.6) * 100) + "%";
+    }
     const img = el("img", "pick-img");
-    img.src = fr.src; img.alt = fr.name;
+    img.src = fr.src; img.alt = fr.name; img.loading = "lazy";
     b.append(img);
     b.title = fr.name;
     b.onclick = () => { S.localFrame = fr.id; try { localStorage.setItem("zingo.localFrame", fr.id); } catch {} toast(fr.name + " ✅"); render(); };
