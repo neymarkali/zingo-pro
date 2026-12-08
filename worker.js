@@ -297,6 +297,20 @@ async function setApkUrl(env, url) {
   await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('apk_url',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
     .bind(String(url || "").trim()).run();
 }
+// Accumulated bet codes: stored in z_meta so the owner can update them without redeploying.
+const DEFAULT_BET_CODES = "1️⃣ 9315612   →   ريت 6x\n2️⃣ 9317157   →   ريت 14x\n3️⃣ 9313113   →   ريت 100x\n4️⃣ 9324625   →   ريت 165x";
+async function getBetCodes(env) {
+  const row = await env.DB.prepare("SELECT v FROM z_meta WHERE k='bet_codes'").first().catch(() => null);
+  if (row && row.v) return String(row.v);
+  return DEFAULT_BET_CODES;
+}
+async function setBetCodes(env, text) {
+  await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('bet_codes',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+    .bind(String(text || "").trim()).run();
+}
+function formatBetCodes(text) {
+  return "🎯 أكواد المراهنات المتراكمة — ZINGO\n━━━━━━━━━━━━━━━━━━\n" + String(text || "").trim() + "\n━━━━━━━━━━━━━━━━━━\n⚠️ للترفيه فقط • accumulator\n📲 افتح ZINGO وسجّل توقعاتك";
+}
 // The Telegram account behind a phone number. The number reaches us only when the
 // player shares their contact with the bot (the keyboard button in /start).
 async function accountForPhone(env, key) {
@@ -1362,6 +1376,42 @@ async function handleTelegram(request, env) {
           await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم حفظ رابط APK.\n" + url });
         }
       }
+    } else if (text.startsWith("/setcodes") || text.startsWith("/setbets")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        const body = text.replace(/^\/(setcodes|setbets)\s*/i, "").trim();
+        if (!body) {
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "❌ أرسل الأكواد بعد الأمر، مثال:\n/setcodes 9315612 - ريت 6\n9317157 - ريت 14" });
+        } else {
+          await setBetCodes(env, body);
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم حفظ الأكواد.\n" + formatBetCodes(body), parse_mode: "HTML" });
+        }
+      }
+    } else if (text.startsWith("/broadcastcodes") || text.startsWith("/broadcastbets")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        const msg = formatBetCodes(await getBetCodes(env));
+        const ids = new Set();
+        try {
+          const rows = await env.DB.prepare("SELECT tg FROM z_contacts").all();
+          for (const r of (rows && rows.results) || []) if (r && r.tg) ids.add(String(r.tg));
+        } catch (e) { /* ignore */ }
+        try {
+          const rows = await env.DB.prepare("SELECT tg FROM z_players").all();
+          for (const r of (rows && rows.results) || []) if (r && r.tg) ids.add(String(r.tg));
+        } catch (e) { /* ignore */ }
+        let sent = 0;
+        for (const id of ids) {
+          const r = await tgCall(env, "sendMessage", { chat_id: id, text: msg, parse_mode: "HTML" });
+          if (r && r.ok) sent++;
+        }
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم إرسال الأكواد إلى " + sent + " مستخدم." });
+      }
+    } else if (/^\/(codes|bets|tips)\b/i.test(text)) {
+      const msg = formatBetCodes(await getBetCodes(env));
+      await tgCall(env, "sendMessage", { chat_id: chat, text: msg, parse_mode: "HTML" });
     } else if (/^\/(apk|download|app)\b/i.test(text)) {
       const url = await getApkUrl(env);
       if (!url) {
@@ -1380,7 +1430,7 @@ async function handleTelegram(request, env) {
     } else if (/^\/phone\b/.test(text)) {
       await tgCall(env, "sendMessage", { chat_id: chat, text: PHONE_ASK_TEXT, reply_markup: PHONE_ASK_KB });
     } else {
-      await tgCall(env, "sendMessage", { chat_id: chat, text: "اكتب /start عشان تبلّش 👋\nأو /apk لتحميل التطبيق." });
+      await tgCall(env, "sendMessage", { chat_id: chat, text: "اكتب /start عشان تبلّش 👋\n/apk لتحميل التطبيق\n/codes للأكواد" });
     }
   }
   // the shared contact: the only way to know which Telegram account owns the number
