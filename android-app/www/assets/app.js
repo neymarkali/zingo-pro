@@ -142,6 +142,7 @@ Push && Push.addListener("pushNotificationActionPerformed", (a) => {
 let notifId = 1;
 async function notify(title, body) {
   toast(title + " — " + body);
+  try { if (navigator.vibrate) navigator.vibrate(30); } catch (e) {}
   if (!Local) return;
   try {
     await Local.requestPermissions();
@@ -171,10 +172,53 @@ async function remindLock(round) {
 let toastTimer = 0;
 function toast(msg) {
   const t = $("#toast");
+  if (!t) return;
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+/* ---------- frame unlock celebration ---------- */
+function celebrateFrameUnlock(name, src) {
+  const old = document.querySelector(".celeb");
+  if (old) old.remove();
+  const wrap = el("div", "celeb");
+  const card = el("div", "celeb-card");
+  const frame = el("div", "celeb-frame");
+  const img = el("img");
+  img.src = src; img.alt = name;
+  frame.append(img);
+  card.append(frame);
+  card.append(el("div", "celeb-title", "تم الحصول على " + name + " 🎉"));
+  card.append(el("div", "celeb-sub", "إطار جديد فُتح مع مستواك"));
+  const xp = el("div", "celeb-xp");
+  const i = el("i");
+  xp.append(i);
+  card.append(xp);
+  const btn = el("button", "celeb-btn", "تمام");
+  btn.onclick = () => wrap.remove();
+  card.append(btn);
+  wrap.append(card);
+  document.body.append(wrap);
+  // animate XP bar fill
+  requestAnimationFrame(() => { i.style.width = "100%"; });
+  // haptic
+  try { if (navigator.vibrate) navigator.vibrate(40); } catch (e) {}
+  setTimeout(() => { if (wrap.parentNode) wrap.remove(); }, 4000);
+}
+function checkFrameUnlocks() {
+  if (!S.me) return;
+  const lvl = (S.me.level && S.me.level.level) || 1;
+  const prev = Number(store.get("seen_level", 0).data) || 0;
+  if (lvl <= prev) { store.set("seen_level", lvl); return; }
+  // find bands crossed
+  LEVEL_FRAMES.forEach((fr) => {
+    if (fr.from > prev && fr.from <= lvl) {
+      celebrateFrameUnlock(fr.name, fr.src);
+    }
+  });
+  store.set("seen_level", lvl);
 }
 
 /* ---------- boot screen ---------- */
@@ -210,6 +254,7 @@ async function boot() {
     $("#tiers").hidden = false;
     $("#onboard").hidden = true;
     await refresh(true);
+    checkFrameUnlocks();
   } catch (e) {
     net(false);
     hideBoot();
@@ -244,6 +289,7 @@ async function refresh(silent) {
   const offline = failed && failed.reason && (failed.reason.status === 0 || failed.reason.code === "offline");
   net(!offline);
   render();
+  checkFrameUnlocks();
   const round = S.round && S.round.round;
   if (round) {
     remindLock(round);
