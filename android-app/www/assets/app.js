@@ -501,18 +501,23 @@ function matchCard(m) {
   const cur = pickOf(m);
   const locked = m.locked || (S.round.round && S.round.round.status === "settled");
 
+  // The fixture names are English, so the options that carry them are written
+  // in Latin script and forced LTR: an Arabic label wrapped around an English
+  // name gets re-ordered by the RTL page and the option reads backwards.
   const wdlRow = el("div", "chips");
-  [["1", m.home], ["X", "تعادل"], ["2", m.away]].forEach(([v, label]) => {
-    const b = el("button", "chip" + (cur.wdl === v && !cur.combo ? " on" : ""), v);
+  [["1", "W1", m.home], ["X", "D", "DRAW"], ["2", "W2", m.away]].forEach(([v, tag, name]) => {
+    const b = el("button", "chip ltr" + (cur.wdl === v && !cur.combo ? " on" : ""));
+    b.append(el("span", "chip-tag", tag), el("small", "chip-name", name));
     b.disabled = locked;
     b.onclick = () => savePick(m, { wdl: cur.wdl === v ? null : v, btts: cur.btts, combo: null });
     wdlRow.append(b);
   });
   card.append(wdlRow);
 
+  card.append(el("div", "mklab", "BOTH TEAMS TO SCORE"));
   const bttsRow = el("div", "chips sub");
-  [["y", "الهدفين: نعم"], ["n", "الهدفين: لا"]].forEach(([v, label]) => {
-    const b = el("button", "chip" + (cur.btts === v && !cur.combo ? " on" : ""), label);
+  [["y", "YES"], ["n", "NO"]].forEach(([v, label]) => {
+    const b = el("button", "chip ltr" + (cur.btts === v && !cur.combo ? " on" : ""), label);
     b.disabled = locked;
     b.onclick = () => savePick(m, { wdl: cur.wdl, btts: cur.btts === v ? null : v, combo: null });
     bttsRow.append(b);
@@ -520,14 +525,19 @@ function matchCard(m) {
   card.append(bttsRow);
 
   if (S.tier === "free") {
-    const comboRow = el("div", "chips sub");
-    [["1Y", "1 + هدفين"], ["XY", "تعادل + هدفين"], ["2Y", "2 + هدفين"]].forEach(([v, label]) => {
-      const b = el("button", "chip" + (cur.combo === v ? " on" : ""), label);
-      b.disabled = locked;
-      b.onclick = () => savePick(m, { wdl: null, btts: null, combo: cur.combo === v ? null : v });
-      comboRow.append(b);
+    card.append(el("div", "mklab", "COMBO · +4 PTS"));
+    [["1", "W1"], ["X", "D"], ["2", "W2"]].forEach(([res, tag]) => {
+      const row = el("div", "combo-row");
+      row.append(el("span", "cl", tag + " & BTTS"));
+      [["Y", "YES"], ["N", "NO"]].forEach(([sfx, label]) => {
+        const v = res + sfx;
+        const b = el("button", "chip ltr" + (cur.combo === v ? " on" : ""), label);
+        b.disabled = locked;
+        b.onclick = () => savePick(m, { wdl: null, btts: null, combo: cur.combo === v ? null : v });
+        row.append(b);
+      });
+      card.append(row);
     });
-    card.append(comboRow);
   }
   return card;
 }

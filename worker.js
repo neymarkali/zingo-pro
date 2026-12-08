@@ -437,7 +437,9 @@ function scorePick(tier, m, p) {
     if (p.wdl && p.wdl === res) pts += dyn ? dyn.wdl[res] : POINTS.wdl;
     if (p.dc && dyn && p.dc.includes(res === "X" ? "X" : res)) pts += dyn.dc[p.dc];
     if (p.btts && (p.btts === "y") === (m.hg > 0 && m.ag > 0)) pts += POINTS.btts;
-    if (p.combo && !p.wdl && !p.btts && tier === "free" && p.combo[0] === res && p.combo[1] === "Y" && m.hg > 0 && m.ag > 0) pts += POINTS.combo;
+    // a combo is verdict + BTTS verdict: "1Y" home win with both scoring, "1N"
+    // home win without both scoring, and so on for X and 2.
+    if (p.combo && !p.wdl && !p.btts && tier === "free" && p.combo[0] === res && (p.combo[1] === "Y") === (m.hg > 0 && m.ag > 0)) pts += POINTS.combo;
     if (p.cor && m.corners != null && m.cor_line != null && (p.cor === "o") === (m.corners > m.cor_line)) pts += POINTS.cor;
     if (p.car && m.cards != null && m.car_line != null && (p.car === "o") === (m.cards > m.car_line)) pts += POINTS.car;
   }
@@ -480,7 +482,7 @@ function xpForPick(tier, m, p) {
   if (p.cor && m.corners != null && m.cor_line != null && (p.cor === "o") === (m.corners > m.cor_line)) x += XP.extraOption;
   if (p.car && m.cards != null && m.car_line != null && (p.car === "o") === (m.cards > m.car_line)) x += XP.extraOption;
   if (p.dc && tier === "vip" && p.dc.includes(res)) x += XP.extraOption;
-  if (p.combo && !p.wdl && !p.btts && tier === "free" && p.combo[0] === res && p.combo[1] === "Y" && m.hg > 0 && m.ag > 0) x += XP.extraOption;
+  if (p.combo && !p.wdl && !p.btts && tier === "free" && p.combo[0] === res && (p.combo[1] === "Y") === (m.hg > 0 && m.ag > 0)) x += XP.extraOption;
   return x;
 }
 async function addXp(env, tg, n) {
@@ -720,7 +722,7 @@ async function predict(env, user, b, ctx) {
   if (!prof) return fail("profile_required", 403);
   if (m.status !== "open" || now() >= Number(m.kickoff) - MATCH_LOCK_SECONDS) return fail("round_locked", 403);
   const oneOf = (v, set) => (v == null ? null : set.includes(v) ? v : false);
-  let wdl = oneOf(b.wdl, ["1", "X", "2"]), btts = oneOf(b.btts, ["y", "n"]), cor = oneOf(b.cor, ["o", "u"]), car = oneOf(b.car, ["o", "u"]), dc = oneOf(b.dc, ["1X", "12", "X2"]), combo = oneOf(b.combo, ["1Y", "XY", "2Y"]);
+  let wdl = oneOf(b.wdl, ["1", "X", "2"]), btts = oneOf(b.btts, ["y", "n"]), cor = oneOf(b.cor, ["o", "u"]), car = oneOf(b.car, ["o", "u"]), dc = oneOf(b.dc, ["1X", "12", "X2"]), combo = oneOf(b.combo, ["1Y", "1N", "XY", "XN", "2Y", "2N"]);
   if ([wdl, btts, cor, car, dc, combo].includes(false)) return fail("bad_pick");
   let exh = null, exa = null;
   if (b.ex) {

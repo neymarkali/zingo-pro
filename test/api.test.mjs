@@ -90,6 +90,9 @@ assert.equal((await comboPick()).wdl, null, "combo still clears normal options")
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: a, wdl: "1", btts: "y", combo: "1Y" } })).ok, true, "re-saving a pick is allowed before lock");
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, combo: "1Y" } })).ok, true, "combo alone is a valid free pick");
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, combo: "9Y" } })).error, "bad_pick", "unknown combo rejected");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, combo: "2N" } })).ok, true, "combo with BTTS-no is a valid pick");
+assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, combo: "1Y" } })).ok, true, "combo can go back to BTTS-yes");
+assert.equal((await call("/api/predict", { user: "3", body: { match_id: c, combo: "XN" } })).ok, true, "draw + BTTS-no accepted");
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, cor: "o" } })).error, "pro_only");
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: b, wdl: "X", boost: true } })).error, "pro_only");
 assert.equal((await call("/api/total", { user: "2", body: { round_id: R.round.id, guess: 9 } })).ok, true);
@@ -125,7 +128,7 @@ const rk = await call("/api/ranking?tier=free", { user: "2" });
 const pts = Object.fromEntries(rk.rows.map((r) => [r.name, r.points]));
 assert.equal(pts["سلطان"], 4, "user2: combo-only correct is worth 4");
 assert.equal(pts["الصقر"], 2 + 3, "user4: wdl 2 + exact total 3");
-assert.equal(pts["نجم"], 0, "user3 wrong picks, total off by 5");
+assert.equal(pts["نجم"], 4, "user3: draw + BTTS-no combo on a 0-0 is worth 4");
 assert.equal(rk.rows[0].name, "الصقر");
 assert.deepEqual((await call("/api/me", { user: "4" })).frames, ["free_blue"], "first achievement XP reaches level 2 -> free_blue; gold needs two 1st places, not one round");
 assert.equal((await call("/api/predict", { user: "3", body: { match_id: b, wdl: "1" } })).error, "round_locked", "settled round closed");
@@ -134,7 +137,7 @@ assert.equal((await call("/api/predict", { user: "3", body: { match_id: b, wdl: 
 const ch = await call("/api/champions?limit=5", { user: "2" });
 assert.equal(ch.rounds.length, 1, "only settled rounds are listed");
 assert.deepEqual(ch.rounds[0].top.map((x) => x.name), ["الصقر", "سلطان", "نجم"], "champions ordered by round points");
-assert.deepEqual(ch.rounds[0].top.map((x) => x.points), [5, 4, 0]);
+assert.deepEqual(ch.rounds[0].top.map((x) => x.points), [5, 4, 4]);
 assert.equal(ch.rounds[0].total_goals, 5, "the champion card carries the round total");
 assert.equal(ch.rounds[0].players, 3);
 assert.deepEqual(ch.rounds[0].prizes, [300, 188, 113], "3 participants -> 750 pool split 40/25/15");

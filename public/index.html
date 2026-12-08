@@ -104,6 +104,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .mk{border-top:1px dashed var(--line);padding-top:7px}
 .mk .t{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--mute);margin-bottom:5px;font-weight:700}
 .opts{display:grid;gap:7px}.o2{grid-template-columns:repeat(2,1fr)}.o3{grid-template-columns:repeat(3,1fr)}
+/* options whose label is Latin (team names, w1/D/w2, BTTS) must never be re-ordered by the RTL page */
+.crow{display:grid;grid-template-columns:auto 1fr 1fr;gap:7px;align-items:center;margin-top:7px}.crow .cl{font:800 10px/1.2 'Barlow Condensed',sans-serif;letter-spacing:.12em;color:var(--mute);direction:ltr;white-space:nowrap}
+.o.ltr{direction:ltr;font-size:11.5px;line-height:1.2}
 .o{position:relative;padding:7px 3px;border-radius:10px;background:var(--bg2);border:1px solid var(--line);font-weight:800;font-size:13px;transition:transform .12s,background .2s,border-color .2s,box-shadow .2s}
 .o small{display:block;font-size:10px;font-weight:700;color:var(--accent2);opacity:.85;margin-top:1px}
 .o:active{transform:scale(.94)}
@@ -612,7 +615,7 @@ function menuHTML(){
 }
 
 /* ---------- Matches ---------- */
-function optBtn(m,key,val,label,sub,fx){
+function optBtn(m,key,val,label,sub,fx,ltr){
   const p=S.picks[m.id]||{},saved=S.saved[m.id],on=(p[key]===val);
   // combo is exclusive with the normal free options, in both directions
   const comboLock=key==='combo'?!!(p.wdl||p.btts):!!p.combo;
@@ -621,7 +624,7 @@ function optBtn(m,key,val,label,sub,fx){
   const sk=(key==='ex')?null:m.sh&&m.sh[key];
   const pc=(on&&sk&&sk[val]!=null)?sk[val]:null;
   const pcTag=pc!=null?`<em class="pct">${pc}%</em>`:'';
-  return `<button class="o${on?' sel':''}${on&&fx?' fx':''}" data-a="pick" data-m="${m.id}" data-k="${key}" data-v="${val}" ${locked?'disabled':''}>${label}${sub!==''?`<small>+${sub}</small>`:''}${pcTag}</button>`;
+  return `<button class="o${on?' sel':''}${on&&fx?' fx':''}${ltr?' ltr':''}" data-a="pick" data-m="${m.id}" data-k="${key}" data-v="${val}" ${locked?'disabled':''}>${label}${sub!==''?`<small>+${sub}</small>`:''}${pcTag}</button>`;
 }
 function matchHTML(m,fx){
   const tier=S.tier,p=S.picks[m.id]||{},saved=S.saved[m.id],H=TM(m.h)[0],A=TM(m.a)[0],w=pts(tier,m,'wdl'),d=pts(tier,m,'dc1X')&&pts(tier,m,'dc');
@@ -633,10 +636,11 @@ function matchHTML(m,fx){
   if(!open)return h+'</div>';
   h+='<div class="mbody">';
   const boostBtn=tier==='free'?'':`<button class="bst${boosted?' on':''}" data-a="boost" data-m="${m.id}" ${saved&&!boosted?'disabled':''}>⚡ تعزيز ×2</button>`;
-  h+=mk('نتيجة المباراة',`<div class="opts o3">${optBtn(m,'wdl','1','فوز '+H,wp[1],fx==='wdl1')}${optBtn(m,'wdl','X','تعادل',wp.X,fx==='wdlX')}${optBtn(m,'wdl','2','فوز '+A,wp[2],fx==='wdl2')}</div>`,boostBtn);
-  h+=mk('هل يسجل الفريقان؟',`<div class="opts o2">${optBtn(m,'btts','y','نعم',POINTS.btts,fx==='bttsy')}${optBtn(m,'btts','n','لا',POINTS.btts,fx==='bttsn')}</div>`);
+  h+=mk('MATCH RESULT · W1 / D / W2',`<div class="opts o3">${optBtn(m,'wdl','1','W1 · '+H,wp[1],fx==='wdl1',1)}${optBtn(m,'wdl','X','D · DRAW',wp.X,fx==='wdlX',1)}${optBtn(m,'wdl','2','W2 · '+A,wp[2],fx==='wdl2',1)}</div>`,boostBtn);
+  h+=mk('BOTH TEAMS TO SCORE',`<div class="opts o2">${optBtn(m,'btts','y','YES',POINTS.btts,fx==='bttsy',1)}${optBtn(m,'btts','n','NO',POINTS.btts,fx==='bttsn',1)}</div>`);
   if(tier==='free'){
-    h+=mk('الكومبو · +٤ نقاط',`<div class="opts o3">${optBtn(m,'combo','1Y','فوز '+H+' + يسجلان',POINTS.combo,fx==='combo1Y')}${optBtn(m,'combo','XY','تعادل + يسجلان',POINTS.combo,fx==='comboXY')}${optBtn(m,'combo','2Y','فوز '+A+' + يسجلان',POINTS.combo,fx==='combo2Y')}</div><p class="sm mute" style="margin:4px 0 0">الكومبو بينحسب لحاله: النتيجة الصح + الفريقان يسجلان = ٤ نقاط.</p>`);
+    const crow=(res,tag)=>`<div class="crow"><span class="cl">${tag} &amp; BTTS</span>${optBtn(m,'combo',res+'Y','YES',POINTS.combo,fx==='combo'+res+'Y',1)}${optBtn(m,'combo',res+'N','NO',POINTS.combo,fx==='combo'+res+'N',1)}</div>`;
+    h+=mk('COMBO · +4 PTS',crow('1','W1')+crow('X','D')+crow('2','W2')+`<p class="sm mute" style="margin:6px 0 0">الكومبو بينحسب لحاله: النتيجة الصح + الفريقان يسجلان (أو ما يسجلان) = ٤ نقاط.</p>`);
   }
   if(tier!=='free'){
     h+=mk('عدد الركنيات',`<div class="opts o2">${optBtn(m,'cor','o','أكثر من '+m.cor,POINTS.cor,fx==='coro')}${optBtn(m,'cor','u','أقل من '+m.cor,POINTS.cor,fx==='coru')}</div>`);
