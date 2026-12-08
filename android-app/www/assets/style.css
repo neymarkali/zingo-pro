@@ -106,14 +106,16 @@ body {
 
 /* match */
 .match { padding: 12px 14px; }
-.match .teams { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; font-weight: 800; font-size: 15px; margin: 2px 0 4px; }
+/* home on the left, away on the right, exactly like the LTR score — an RTL
+   page must never mirror the fixture, or "2 - 1" reads back to front */
+.match .teams { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; font-weight: 800; font-size: 15px; margin: 2px 0 4px; direction: ltr; }
 .match .teams .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .match .teams .t.home { text-align: right; }
 .match .teams .t.away { text-align: left; }
 .match .teams .vs { color: var(--mute); font-size: 12px; font-weight: 600; }
 .match .meta { display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--mute); }
 .score {
-  font-weight: 900; font-size: 19px; letter-spacing: 1px; color: var(--gold); direction: ltr;
+  font-weight: 900; font-size: 19px; letter-spacing: 1px; color: var(--gold); direction: ltr; unicode-bidi: isolate;
   background: rgba(255, 216, 107, 0.1); border-radius: 10px; padding: 2px 10px; white-space: nowrap;
 }
 .chips { display: flex; gap: 8px; margin-top: 10px; }
