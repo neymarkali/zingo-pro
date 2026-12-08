@@ -561,7 +561,7 @@ function renderRanking(screen) {
   for (const row of d.rows.slice(0, 50)) {
     const line = el("div", "rank-row" + (row.me ? " me" : ""));
     line.append(el("span", "pos", String(row.rank)));
-    line.append(avatarNode({ name: row.name, emblem: row.emblem, level: row.level }, 32));
+    line.append(avatarNode({ name: row.name, emblem: row.emblem, level: row.level, lframe: row.lframe }, 32));
     const nm = el("span", "nm");
     nm.append(el("span", null, row.name || "لاعب"));
     if (row.level) nm.append(el("span", "small muted", " · مستوى " + row.level));
