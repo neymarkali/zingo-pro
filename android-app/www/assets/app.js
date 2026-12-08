@@ -51,24 +51,25 @@ const CLUBS = [
  {n:'آيندهوفن',logo:'https://crests.football-data.org/674.png'}
 ];
 
-/* ---------- frames are tied to the level, never picked by hand ---------- */
-// hole = القطر الفارغ في وسط الإطار كنسبة من عرض الصورة (الوسط شفاف، فتبين الصورة تحته)
-const FRAME_HOLE = 0.72; // نسبة القطر الفارغ اللي بدنا ياها حول الصورة
-// One frame per level band from 1 to 30; the last one belongs to level 30 only.
+/* ---------- frames unlock with the level; the player picks any one already open ---------- */
+// hole = القطر الشفاف في وسط الإطار كنسبة من عرض الصورة — الصورة بتقعد جواته بالضبط
 const LEVEL_FRAMES = [
- {id:'frame-blue',    name:'إطار أزرق',    src:'./assets/frames/frame-blue.png',    hole:0.70, from:1,  to:6},
- {id:'frame-bronze',  name:'إطار برونزي',  src:'./assets/frames/frame-bronze.png',  hole:0.65, from:7,  to:12},
- {id:'frame-gold',    name:'الإطار الذهبي', src:'./assets/frames/frame-gold.png',    hole:0.62, from:13, to:18},
- {id:'frame-crystal', name:'بلّور الجليد',  src:'./assets/frames/frame-crystal.png', hole:0.55, from:19, to:23},
- {id:'frame-crown',   name:'تاج الياقوت',   src:'./assets/frames/frame-crown.png',   hole:0.57, from:24, to:29},
- {id:'frame-kasi',    name:'الكاسي',        src:'./assets/frames/frame-kasi.png',    hole:0.51, from:30, to:30},
+ {id:'frame-blue',    name:'إطار أزرق',    src:'./assets/frames/frame-blue.png',    hole:0.705, from:1,  to:6},
+ {id:'frame-bronze',  name:'إطار برونزي',  src:'./assets/frames/frame-bronze.png',  hole:0.652, from:7,  to:12},
+ {id:'frame-gold',    name:'الإطار الذهبي', src:'./assets/frames/frame-gold.png',    hole:0.615, from:13, to:18},
+ {id:'frame-crystal', name:'بلّور الجليد',  src:'./assets/frames/frame-crystal.png', hole:0.548, from:19, to:23},
+ {id:'frame-crown',   name:'تاج الياقوت',   src:'./assets/frames/frame-crown.png',   hole:0.575, from:24, to:29},
+ {id:'frame-kasi',    name:'الكاسي',        src:'./assets/frames/frame-kasi.png',    hole:0.518, from:30, to:30},
 ];
 const MAX_LEVEL = 30;
-// the frame a player wears: their own level decides it, no choosing
+const clampLevel = (level) => Math.max(1, Math.min(MAX_LEVEL, Number(level) || 1));
+// the frame a level has earned; the last band belongs to level 30 only
 function frameAt(level) {
-  const lvl = Math.max(1, Math.min(MAX_LEVEL, Number(level) || 1));
+  const lvl = clampLevel(level);
   return LEVEL_FRAMES.find((f) => lvl >= f.from && lvl <= f.to) || LEVEL_FRAMES[LEVEL_FRAMES.length - 1];
 }
+// what the player actually wears: their own pick when the level opened it, else their band's frame
+const frameFor = (level, want) => LEVEL_FRAMES.find((f) => f.id === want && clampLevel(level) >= f.from) || frameAt(level);
 const levelOf = (p) => {
   const own = p && Number(p.level);
   if (own) return own;
@@ -680,9 +681,13 @@ function crestUrl(p) {
 // hall and the profile all show the same picture the player sees on their screen.
 function avatarNode(p, size) {
   const s = size || 44;
+  const fr = frameFor(levelOf(p), p && p.lframe);
+  const hole = fr ? fr.hole : 0.6;
+  // the frame is drawn around the picture: the picture sits inside the frame's hole, never over it
+  const box = Math.round(s / hole);
   const wrap = el("div", "avatar-wrap");
-  wrap.style.width = s + "px";
-  wrap.style.height = s + "px";
+  wrap.style.width = box + "px";
+  wrap.style.height = box + "px";
   const av = el("span", "avatar", (p && p.name ? p.name : "?").slice(0, 2));
   av.style.width = s + "px";
   av.style.height = s + "px";
@@ -696,14 +701,13 @@ function avatarNode(p, size) {
     av.textContent = "";
   }
   wrap.append(av);
-  // the level frame: a ring with a transparent middle, so the crest stays visible
-  const fr = frameAt(levelOf(p));
+  // the level frame: a ring with a transparent middle, so the round crest stays visible inside it
   if (fr) {
     const img = el("img", "frame-overlay");
     img.src = fr.src;
     img.alt = fr.name;
     img.dataset.level = String(fr.from);
-    img.style.width = ((FRAME_HOLE / (fr.hole || FRAME_HOLE)) * 100).toFixed(0) + "%";
+    img.dataset.frame = fr.id;
     wrap.append(img);
   }
   return wrap;
@@ -804,7 +808,7 @@ function renderMe(screen) {
   // frame: the level decides it, nothing to pick — the ladder shows what comes next
   const frCard = el("div", "card");
   frCard.append(el("div", "section-title", "إطاري"));
-  const mineFrame = frameAt(lvl);
+  const mineFrame = frameFor(lvl, p.lframe);
   const nextFrame = LEVEL_FRAMES.find((f) => f.from > lvl);
   const now = el("div", "frame-now");
   now.append(avatarNode(p, 44));
@@ -818,16 +822,30 @@ function renderMe(screen) {
   const rail = el("div", "lv-rail");
   LEVEL_FRAMES.forEach((fr) => {
     const got = lvl >= fr.from;
-    const cell = el("div", "lv-cell" + (fr.id === mineFrame.id ? " on" : "") + (got ? " got" : ""));
+    const cell = el("button", "lv-cell" + (fr.id === mineFrame.id ? " on" : "") + (got ? " got" : " locked"));
+    cell.type = "button";
+    cell.disabled = !got;
     const img = el("img", "pick-img");
     img.src = fr.src; img.alt = fr.name; img.loading = "lazy";
     cell.append(img);
     cell.append(el("div", "lv-range", fr.to > fr.from ? fr.from + "–" + fr.to : String(fr.from)));
-    cell.title = fr.name + " — المستوى " + (fr.to > fr.from ? fr.from + " لـ " + fr.to : fr.from);
+    if (!got) cell.append(el("div", "lv-lock", "🔒"));
+    cell.title = got
+      ? fr.name + " — اضغط لتختاره"
+      : fr.name + " — بينفتح على المستوى " + fr.from;
+    if (got) cell.onclick = async () => {
+      if (fr.id === mineFrame.id) return;
+      try {
+        S.me = await api.profile({ level_frame: fr.id });
+        store.set("me", S.me);
+        toast("تغيّر إطارك ✅");
+        render();
+      } catch (e) { toast(errorText(e)); }
+    };
     rail.append(cell);
   });
   frCard.append(rail);
-  frCard.append(el("div", "small muted", "الإطار بيتغيّر لحاله مع مستواك — ما في اختيار، وكل واحد بيشوف إطار مستواه."));
+  frCard.append(el("div", "small muted", "اختار إطارك من اللي مفتوحين عندك — الباقي بينفتح مع مستواك، وآخر إطار للمستوى 30."));
   screen.append(frCard);
 
   // achievements: every tile opens its requirement and progress

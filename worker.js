@@ -103,6 +103,22 @@ const FRAME_RULES = {
   kasi:    { tier: "vip", achievement: "legend" },
 };
 
+// Level frames of the standalone app: one band per range, and the last band is level 30 only.
+// A player may wear any frame their own level has opened; nothing higher ever unlocks early.
+const LEVEL_FRAMES = [
+  { id: "frame-blue", from: 1, to: 6 },
+  { id: "frame-bronze", from: 7, to: 12 },
+  { id: "frame-gold", from: 13, to: 18 },
+  { id: "frame-crystal", from: 19, to: 23 },
+  { id: "frame-crown", from: 24, to: 29 },
+  { id: "frame-kasi", from: 30, to: 30 },
+];
+const levelFrameAt = (lvl) => LEVEL_FRAMES.find((f) => lvl >= f.from && lvl <= f.to) || LEVEL_FRAMES[LEVEL_FRAMES.length - 1];
+// the frame a player wears: their own pick when the level has opened it, else their band's frame
+function levelFrameFor(lvl, want) {
+  return LEVEL_FRAMES.find((f) => f.id === want && f.from <= lvl) || levelFrameAt(lvl);
+}
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS z_consent (tg TEXT PRIMARY KEY, version TEXT NOT NULL, accepted_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS z_xp (tg TEXT PRIMARY KEY, xp INTEGER NOT NULL DEFAULT 0)`,
@@ -161,6 +177,7 @@ async function ensureSchema(env) {
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN home_crest TEXT").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN away_crest TEXT").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_picks ADD COLUMN combo TEXT").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_players ADD COLUMN lframe TEXT").run(); } catch (e) { /* column already exists */ }
   // friend challenge: real provider matches, photos and predicted lineups
   for (const sql of [
     "ALTER TABLE z_challenges ADD COLUMN src TEXT NOT NULL DEFAULT 'match'",
@@ -560,10 +577,11 @@ async function me(env, user) {
   const consRow = await env.DB.prepare("SELECT version FROM z_consent WHERE tg=?").bind(user.id).first();
   const consent_ok = !!consRow && consRow.version === TERMS_VERSION;
   const allFrames = acc.admin ? [...FRAMES] : awardsAll;
+  const lvl = levelOf(xp, !!acc.admin);
   const rRow = await env.DB.prepare("SELECT rp FROM z_ranks WHERE tg=? AND season=?").bind(user.id, seasonId()).first();
   const rank = rankForRp(rRow ? Number(rRow.rp) : 0);
   const contact = await env.DB.prepare("SELECT phone FROM z_contacts WHERE tg=?").bind(user.id).first();
-  return json({ ok: true, contact: { phone: (contact && contact.phone) || null, telegram: /^[0-9]{3,20}$/.test(user.id) }, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
+  return json({ ok: true, contact: { phone: (contact && contact.phone) || null, telegram: /^[0-9]{3,20}$/.test(user.id) }, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, lframe: levelFrameFor(lvl.level, p.lframe).id, level_frames: LEVEL_FRAMES.filter((f) => f.from <= lvl.level).map((f) => f.id) }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
 }
 
 async function saveProfile(env, user, body) {
@@ -574,6 +592,14 @@ async function saveProfile(env, user, body) {
   const t = now();
   let emblem = body.emblem != null ? Number(body.emblem) : cur ? cur.emblem : 0;
   if (!Number.isInteger(emblem) || emblem < 0 || emblem >= EMBLEM_COUNT) return fail("bad_emblem");
+  const xpRow = await env.DB.prepare("SELECT xp FROM z_xp WHERE tg=?").bind(user.id).first();
+  const lvl = levelOf(xpRow ? xpRow.xp : 0, !!acc.admin).level;
+  let lframe = body.level_frame !== undefined ? (body.level_frame ? String(body.level_frame) : null) : cur ? cur.lframe : null;
+  if (lframe) {
+    const pick = LEVEL_FRAMES.find((f) => f.id === lframe);
+    if (!pick) return fail("bad_frame");
+    if (pick.from > lvl) return fail("frame_locked", 403);
+  }
   let frame = body.frame !== undefined ? body.frame : cur ? cur.frame : null;
   if (frame) {
     if (!FRAMES.includes(frame)) return fail("bad_frame");
@@ -594,9 +620,9 @@ async function saveProfile(env, user, body) {
   if (!name) return fail("name_required");
   try {
     await env.DB.prepare(
-      `INSERT INTO z_players (tg,name,name_key,name_changed_at,emblem,frame,created_at) VALUES (?,?,?,?,?,?,?)
-       ON CONFLICT(tg) DO UPDATE SET name=excluded.name,name_key=excluded.name_key,name_changed_at=excluded.name_changed_at,emblem=excluded.emblem,frame=excluded.frame`
-    ).bind(user.id, name, key, changed, emblem, frame || null, t).run();
+      `INSERT INTO z_players (tg,name,name_key,name_changed_at,emblem,frame,lframe,created_at) VALUES (?,?,?,?,?,?,?,?)
+       ON CONFLICT(tg) DO UPDATE SET name=excluded.name,name_key=excluded.name_key,name_changed_at=excluded.name_changed_at,emblem=excluded.emblem,frame=excluded.frame,lframe=excluded.lframe`
+    ).bind(user.id, name, key, changed, emblem, frame || null, lframe || null, t).run();
   } catch (e) {
     if (String(e).includes("UNIQUE")) return fail("name_taken", 409);
     throw e;
@@ -773,7 +799,7 @@ async function ranking(env, user, tier, roundId) {
     : await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? ORDER BY id DESC LIMIT 1").bind(tier).first();
   if (!r) return json({ ok: true, round_id: null, players: 0, entry_fee: ENTRY_FEE, pool: 0, prizes: PRIZE_SPLIT.map(() => 0), rows: [] });
   const q = await env.DB.prepare(
-    `SELECT p.tg, p.name, p.name_key, p.emblem, p.frame,
+    `SELECT p.tg, p.name, p.name_key, p.emblem, p.frame, p.lframe,
        COALESCE((SELECT xp FROM z_xp WHERE tg=p.tg),0) AS xp,
        COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=p.tg AND round_id=?1),0) + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=?1),0) AS pts
      FROM z_players p
@@ -782,7 +808,7 @@ async function ranking(env, user, tier, roundId) {
   ).bind(r.id).all();
   const admins = adminIds(env);
   const tstats = await titleStatsMany(env, (q.results || []).map((x) => x.tg));
-  const rows = (q.results || []).map((x, i) => ({ rank: i + 1, key: x.name_key, name: x.name, emblem: x.emblem, frame: x.frame || (titleFrameOn(tstats.get(String(x.tg))) ? TITLE_FRAME : null), points: x.pts, me: x.tg === user.id, level: levelOf(x.xp, admins.has(x.tg)).level }));
+  const rows = (q.results || []).map((x, i) => ({ rank: i + 1, key: x.name_key, name: x.name, emblem: x.emblem, frame: x.frame || (titleFrameOn(tstats.get(String(x.tg))) ? TITLE_FRAME : null), lframe: x.lframe || null, points: x.pts, me: x.tg === user.id, level: levelOf(x.xp, admins.has(x.tg)).level }));
   // prize pool follows the real number of participants in this round: 250 SYP each,
   // 40% / 25% / 15% to the top three, the remaining 20% stays with the competition.
   const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
@@ -798,18 +824,21 @@ async function champions(env, user, limit, tier) {
   const lim = Math.min(24, Math.max(1, Number(limit) || 12));
   // every competition keeps its own hall of fame: FREE champions never show in PRO or VIP
   const t = ["free", "pro", "vip"].includes(tier) ? tier : null;
+  const admins = adminIds(env);
   const rs = (await env.DB.prepare("SELECT id, tier, title, total_goals FROM z_rounds WHERE status='settled'" + (t ? " AND tier=?2" : "") + " ORDER BY id DESC LIMIT ?1").bind(lim, ...(t ? [t] : [])).all()).results || [];
   const rounds = [];
   for (const r of rs) {
     const top = ((await env.DB.prepare(
-      `SELECT pl.tg, pl.name, pl.name_key, pl.emblem, pl.frame,
+      `SELECT pl.tg, pl.name, pl.name_key, pl.emblem, pl.frame, pl.lframe,
+         COALESCE((SELECT xp FROM z_xp WHERE tg=pl.tg),0) AS xp,
          COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=pl.tg AND round_id=?1),0)
          + COALESCE((SELECT points FROM z_totals WHERE tg=pl.tg AND round_id=?1),0) AS pts
        FROM z_players pl
        WHERE pl.tg IN (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)
        ORDER BY pts DESC, pl.name LIMIT 3`
     ).bind(r.id).all()).results || []).map((x, i) => ({
-      rank: i + 1, name: x.name || "لاعب", key: x.name_key || null, emblem: x.emblem, frame: x.frame || null, points: Number(x.pts) || 0, me: x.tg === user.id,
+      rank: i + 1, name: x.name || "لاعب", key: x.name_key || null, emblem: x.emblem, frame: x.frame || null,
+      lframe: x.lframe || null, level: levelOf(x.xp, admins.has(x.tg)).level, points: Number(x.pts) || 0, me: x.tg === user.id,
     }));
     if (!top.length) continue;
     const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
@@ -872,13 +901,13 @@ async function rankLeaderboard(env, user, limit) {
   const s = seasonId();
   const lim = Math.min(100, Math.max(1, Number(limit) || 50));
   const rows = (await env.DB.prepare(
-    `SELECT r.tg, r.rp, p.name, p.emblem, p.frame FROM z_ranks r LEFT JOIN z_players p ON p.tg=r.tg WHERE r.season=? ORDER BY r.rp DESC, r.updated_at ASC LIMIT ?`
+    `SELECT r.tg, r.rp, p.name, p.emblem, p.frame, p.lframe FROM z_ranks r LEFT JOIN z_players p ON p.tg=r.tg WHERE r.season=? ORDER BY r.rp DESC, r.updated_at ASC LIMIT ?`
   ).bind(s, lim).all()).results || [];
   const admins = adminIds(env);
   const xpRows = await env.DB.prepare("SELECT tg,xp FROM z_xp").all();
   const xpMap = Object.fromEntries((xpRows.results || []).map((x) => [x.tg, x.xp]));
   const out = rows.map((x, i) => ({
-    rank: i + 1, key: x.name ? x.name : x.tg, name: x.name || "لاعب", emblem: x.emblem, frame: x.frame,
+    rank: i + 1, key: x.name ? x.name : x.tg, name: x.name || "لاعب", emblem: x.emblem, frame: x.frame, lframe: x.lframe || null,
     rp: Number(x.rp), tier: rankForRp(Number(x.rp)).name, me: x.tg === user.id,
     level: levelOf(xpMap[x.tg] || 0, admins.has(x.tg)).level,
   }));

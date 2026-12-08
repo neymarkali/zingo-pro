@@ -213,17 +213,20 @@ body {
   box-shadow: 0 18px 40px -20px #000;
 }
 
-/* profile: avatar + frame overlay (الإطار حلقة شفافة الوسط، فالصورة تبين جواته) */
-.avatar-wrap { position: relative; width: 44px; height: 44px; flex-shrink: 0; }
-.avatar-wrap .avatar { width: 44px; height: 44px; border-radius: 50%; background: linear-gradient(160deg, #fff, var(--gold)); display: grid; place-items: center; font-weight: 900; font-size: 15px; color: #0b0f18; overflow: hidden; background-size: cover; background-position: center; }
-.frame-overlay { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 120%; height: auto; max-width: none; pointer-events: none; object-fit: contain; }
+/* profile: the picture is always a circle, sitting inside the frame's transparent middle */
+.avatar-wrap { position: relative; width: 44px; height: 44px; flex-shrink: 0; display: grid; place-items: center; }
+.avatar-wrap .avatar { width: 44px; height: 44px; border-radius: 50%; clip-path: circle(50%); background: linear-gradient(160deg, #fff, var(--gold)); display: grid; place-items: center; font-weight: 900; font-size: 15px; color: #0b0f18; overflow: hidden; background-size: cover; background-position: center; }
+.frame-overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; max-width: none; pointer-events: none; object-fit: contain; }
 
 /* pickers */
 /* level frames: the rail shows every band and the one your level is on */
 .frame-now { display: flex; align-items: center; gap: 12px; margin: 4px 0 10px; }
 .frame-name { font-weight: 800; font-size: 14px; }
 .lv-rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin: 6px 0 8px; }
-.lv-cell { position: relative; aspect-ratio: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.04); opacity: 0.4; }
+.lv-cell { position: relative; aspect-ratio: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.04); opacity: 0.4; padding: 0; font-family: inherit; color: var(--text); cursor: pointer; }
+.lv-cell:disabled { cursor: default; }
+.lv-cell:not(:disabled):active { filter: brightness(1.12); }
+.lv-lock { position: absolute; inset: 0; display: grid; place-items: center; font-size: 14px; border-radius: 10px; background: rgba(4, 7, 14, 0.5); }
 .lv-cell .pick-img { width: 78%; height: auto; object-fit: contain; }
 .lv-cell.got { opacity: 0.78; }
 .lv-cell.on { opacity: 1; border-color: var(--gold); box-shadow: 0 0 0 2px rgba(255, 216, 107, 0.35); }
