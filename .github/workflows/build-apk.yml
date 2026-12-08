@@ -46,6 +46,16 @@ jobs:
       - name: Sync Capacitor (android)
         run: npx cap sync android
 
+      # Every build gets a higher versionCode, so the phone installs it as an
+      # update instead of refusing it (some OEM installers reject a same or
+      # lower versionCode).
+      - name: Bump versionCode for this build
+        run: |
+          VC=$((100 + ${{ github.run_number }}))
+          sed -i -E "s/versionCode [0-9]+/versionCode $VC/" android/app/build.gradle
+          sed -i -E "s/versionName \"[0-9.]+\"/versionName \"1.6.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -E "versionCode|versionName" android/app/build.gradle
+
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
