@@ -21,7 +21,6 @@ const S = {
   stale: false,
   pending: {},   // matchId -> {wdl, btts, combo} before the save round-trips
   totalGuess: "",
-  localFrame: (function(){ try { return localStorage.getItem("zingo.localFrame") || ""; } catch { return ""; } })(),
 };
 
 /* ---------- emblems (24 club crests) ---------- */
@@ -52,17 +51,30 @@ const CLUBS = [
  {n:'آيندهوفن',logo:'https://crests.football-data.org/674.png'}
 ];
 
-/* ---------- local frames (6 image frames) ---------- */
+/* ---------- frames are tied to the level, never picked by hand ---------- */
 // hole = القطر الفارغ في وسط الإطار كنسبة من عرض الصورة (الوسط شفاف، فتبين الصورة تحته)
 const FRAME_HOLE = 0.72; // نسبة القطر الفارغ اللي بدنا ياها حول الصورة
-const LOCAL_FRAMES = [
- {id:'frame-blue', name:'إطار أزرق', src:'./assets/frames/frame-blue.png', hole:0.70},
- {id:'frame-bronze', name:'إطار برونزي', src:'./assets/frames/frame-bronze.png', hole:0.65},
- {id:'frame-gold', name:'الإطار الذهبي', src:'./assets/frames/frame-gold.png', hole:0.62},
- {id:'frame-crystal', name:'بلّور الجليد', src:'./assets/frames/frame-crystal.png', hole:0.55},
- {id:'frame-crown', name:'تاج الياقوت', src:'./assets/frames/frame-crown.png', hole:0.57},
- {id:'frame-kasi', name:'الكاسي', src:'./assets/frames/frame-kasi.png', hole:0.51},
+// One frame per level band from 1 to 30; the last one belongs to level 30 only.
+const LEVEL_FRAMES = [
+ {id:'frame-blue',    name:'إطار أزرق',    src:'./assets/frames/frame-blue.png',    hole:0.70, from:1,  to:6},
+ {id:'frame-bronze',  name:'إطار برونزي',  src:'./assets/frames/frame-bronze.png',  hole:0.65, from:7,  to:12},
+ {id:'frame-gold',    name:'الإطار الذهبي', src:'./assets/frames/frame-gold.png',    hole:0.62, from:13, to:18},
+ {id:'frame-crystal', name:'بلّور الجليد',  src:'./assets/frames/frame-crystal.png', hole:0.55, from:19, to:23},
+ {id:'frame-crown',   name:'تاج الياقوت',   src:'./assets/frames/frame-crown.png',   hole:0.57, from:24, to:29},
+ {id:'frame-kasi',    name:'الكاسي',        src:'./assets/frames/frame-kasi.png',    hole:0.51, from:30, to:30},
 ];
+const MAX_LEVEL = 30;
+// the frame a player wears: their own level decides it, no choosing
+function frameAt(level) {
+  const lvl = Math.max(1, Math.min(MAX_LEVEL, Number(level) || 1));
+  return LEVEL_FRAMES.find((f) => lvl >= f.from && lvl <= f.to) || LEVEL_FRAMES[LEVEL_FRAMES.length - 1];
+}
+const levelOf = (p) => {
+  const own = p && Number(p.level);
+  if (own) return own;
+  const mine = S.me && S.me.level && S.me.level.level;
+  return Number(mine) || 1;
+};
 
 /* ---------- achievements (8) with how-to-earn ---------- */
 const ACH_INFO = {
@@ -548,7 +560,7 @@ function renderRanking(screen) {
   for (const row of d.rows.slice(0, 50)) {
     const line = el("div", "rank-row" + (row.me ? " me" : ""));
     line.append(el("span", "pos", String(row.rank)));
-    line.append(avatarNode({ name: row.name, emblem: row.emblem, frame: row.frame }, 32));
+    line.append(avatarNode({ name: row.name, emblem: row.emblem, level: row.level }, 32));
     const nm = el("span", "nm");
     nm.append(el("span", null, row.name || "لاعب"));
     if (row.level) nm.append(el("span", "small muted", " · مستوى " + row.level));
@@ -664,29 +676,14 @@ function crestUrl(p) {
   return CLUBS[embIdx] ? CLUBS[embIdx].logo : "";
 }
 
-// A server frame id (gold, silver, crystal, halo …) turns into a coloured ring,
-// so every player's frame travels with their name in the ranking and the champions list.
-function frameTone(frame) {
-  if (!frame) return "";
-  if (frame === "gold" || frame === "crown") return "#ffd86b";
-  if (/diamond|crystal|ice|halo/.test(frame)) return "#bfe3ff";
-  if (/silver/.test(frame)) return "#e2e9f4";
-  if (/bronze/.test(frame)) return "#d98f50";
-  if (/ruby|blaze/.test(frame)) return "#ff7f6a";
-  if (/emerald|green/.test(frame)) return "#57d99a";
-  if (/aurora|star/.test(frame)) return "#a99bff";
-  if (/blue/.test(frame)) return "#5ac8ff";
-  return "var(--gold)";
-}
-
+// Every player wears the frame of their own level, so the ranking, the champions
+// hall and the profile all show the same picture the player sees on their screen.
 function avatarNode(p, size) {
   const s = size || 44;
   const wrap = el("div", "avatar-wrap");
   wrap.style.width = s + "px";
   wrap.style.height = s + "px";
   const av = el("span", "avatar", (p && p.name ? p.name : "?").slice(0, 2));
-  const tone = frameTone(p && p.frame);
-  if (tone) { av.style.boxShadow = "0 0 0 2.5px " + tone + ", 0 0 12px " + tone + "55"; }
   av.style.width = s + "px";
   av.style.height = s + "px";
   av.style.fontSize = Math.round(s * 0.34) + "px";
@@ -699,16 +696,15 @@ function avatarNode(p, size) {
     av.textContent = "";
   }
   wrap.append(av);
-  // local frame overlay: a ring with a transparent middle, so the crest stays visible
-  if (S.localFrame) {
-    const fr = LOCAL_FRAMES.find((f) => f.id === S.localFrame);
-    if (fr) {
-      const img = el("img", "frame-overlay");
-      img.src = fr.src;
-      img.alt = fr.name;
-      img.style.width = ((FRAME_HOLE / (fr.hole || FRAME_HOLE)) * 100).toFixed(0) + "%";
-      wrap.append(img);
-    }
+  // the level frame: a ring with a transparent middle, so the crest stays visible
+  const fr = frameAt(levelOf(p));
+  if (fr) {
+    const img = el("img", "frame-overlay");
+    img.src = fr.src;
+    img.alt = fr.name;
+    img.dataset.level = String(fr.from);
+    img.style.width = ((FRAME_HOLE / (fr.hole || FRAME_HOLE)) * 100).toFixed(0) + "%";
+    wrap.append(img);
   }
   return wrap;
 }
@@ -805,30 +801,33 @@ function renderMe(screen) {
   embCard.append(embGrid);
   screen.append(embCard);
 
-  // local frame picker
+  // frame: the level decides it, nothing to pick — the ladder shows what comes next
   const frCard = el("div", "card");
-  frCard.append(el("div", "section-title", "إطار (محلي)"));
-  frCard.append(el("div", "small muted", "إطارات صور — تُحفظ على الجهاز."));
-  const frGrid = el("div", "pick-grid");
-  // option: none
-  const noneBtn = el("button", "pick-item" + (S.localFrame === "" ? " on" : ""), "بدون");
-  noneBtn.onclick = () => { S.localFrame = ""; try { localStorage.setItem("zingo.localFrame", ""); } catch {} render(); };
-  frGrid.append(noneBtn);
-  LOCAL_FRAMES.forEach((fr) => {
-    const b = el("button", "pick-item" + (S.localFrame === fr.id ? " on" : ""));
-    // معاينة: الشعار تحت فتحة الإطار
-    if (crest) {
-      b.style.backgroundImage = "url(" + crest + ")";
-      b.style.backgroundSize = Math.round((fr.hole || 0.6) * 100) + "%";
-    }
+  frCard.append(el("div", "section-title", "إطاري"));
+  const mineFrame = frameAt(lvl);
+  const nextFrame = LEVEL_FRAMES.find((f) => f.from > lvl);
+  const now = el("div", "frame-now");
+  now.append(avatarNode(p, 44));
+  const nowTxt = el("div", "grow");
+  nowTxt.append(el("div", "frame-name", mineFrame.name));
+  nowTxt.append(el("div", "small muted", nextFrame
+    ? "مستواك " + lvl + " — إطارك الجاي «" + nextFrame.name + "» عند المستوى " + nextFrame.from
+    : "وصلت للمستوى 30 — آخر إطار باللعبة 🏆"));
+  now.append(nowTxt);
+  frCard.append(now);
+  const rail = el("div", "lv-rail");
+  LEVEL_FRAMES.forEach((fr) => {
+    const got = lvl >= fr.from;
+    const cell = el("div", "lv-cell" + (fr.id === mineFrame.id ? " on" : "") + (got ? " got" : ""));
     const img = el("img", "pick-img");
     img.src = fr.src; img.alt = fr.name; img.loading = "lazy";
-    b.append(img);
-    b.title = fr.name;
-    b.onclick = () => { S.localFrame = fr.id; try { localStorage.setItem("zingo.localFrame", fr.id); } catch {} toast(fr.name + " ✅"); render(); };
-    frGrid.append(b);
+    cell.append(img);
+    cell.append(el("div", "lv-range", fr.to > fr.from ? fr.from + "–" + fr.to : String(fr.from)));
+    cell.title = fr.name + " — المستوى " + (fr.to > fr.from ? fr.from + " لـ " + fr.to : fr.from);
+    rail.append(cell);
   });
-  frCard.append(frGrid);
+  frCard.append(rail);
+  frCard.append(el("div", "small muted", "الإطار بيتغيّر لحاله مع مستواك — ما في اختيار، وكل واحد بيشوف إطار مستواه."));
   screen.append(frCard);
 
   // achievements: every tile opens its requirement and progress
@@ -1021,13 +1020,55 @@ async function vipCinematic(to) {
   catch (e) { try { v.muted = true; await v.play(); wrap.addEventListener('pointerdown', unmute); } catch (e2) { finish(); } }
 }
 
+/* FREE <-> PRO: a short world warp (no video), tap anywhere to skip */
+function warpSound(to) {
+  const c = audioCtx();
+  if (!c) return;
+  try {
+    const t = c.currentTime + 0.01;
+    const out = c.createGain();
+    out.gain.setValueAtTime(0.0001, t);
+    out.connect(c.destination);
+    const o = c.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(to === 'pro' ? 200 : 700, t);
+    o.frequency.exponentialRampToValueAtTime(to === 'pro' ? 980 : 190, t + 0.55);
+    o.connect(out);
+    out.gain.exponentialRampToValueAtTime(0.09, t + 0.07);
+    out.gain.exponentialRampToValueAtTime(0.0001, t + 1.25);
+    o.start(t);
+    o.stop(t + 1.3);
+  } catch (e) { /* silent switch is fine */ }
+}
+async function worldWarp(to) {
+  const up = to === 'pro';
+  const wrap = el('div', 'warp ' + (up ? 'pro' : 'free'));
+  wrap.setAttribute('dir', 'ltr');
+  wrap.append(el('div', 'warp-ring'));
+  wrap.append(el('div', 'warp-name', up ? 'PRO ARENA' : 'FREE LEAGUE'));
+  wrap.append(el('div', 'warp-sub', up ? 'ZINGO · world up' : 'ZINGO · back to the league'));
+  let closed = false;
+  const close = () => { closed = true; try { wrap.remove(); } catch (e) {} };
+  wrap.onclick = close;
+  document.body.append(wrap);
+  try { void wrap.offsetWidth; } catch (e) {}
+  wrap.classList.add('on');
+  warpSound(to);
+  await sleep(1450);
+  if (!closed) {
+    try { wrap.classList.add('out'); } catch (e) {}
+    await sleep(200);
+    close();
+  }
+}
+
 async function enterWorld(to) {
   if (cineBusy) { S.tier = to; render(); await refresh(true); return; }
   const from = S.tier;
   if (from === to) { try { document.documentElement.dataset.tier = to; } catch (e) {} S.tier = to; render(); await refresh(true); return; }
-  // One scene only: the commissioned film when a PRO subscriber upgrades to VIP.
-  // Every other switch (FREE, PRO, back) is instant — no canvas transitions.
+  // PRO -> VIP keeps its commissioned film; FREE <-> PRO gets the short world warp.
   if (to === 'vip' && from === 'pro') return vipCinematic(to);
+  if ((to === 'pro' && from === 'free') || (to === 'free' && from === 'pro')) await worldWarp(to);
   try { document.documentElement.dataset.tier = to; } catch (e) {}
   S.tier = to;
   document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));

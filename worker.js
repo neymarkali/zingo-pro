@@ -1071,11 +1071,32 @@ async function fdo(env, path) {
   await cache.put(cacheKey, new Response(JSON.stringify(j), { headers: { "Cache-Control": "max-age=600" } }));
   return { data: j };
 }
+// The provider fixtures already stored in D1 (the cron keeps them fresh), used when the
+// league feed is rate limited or does not cover the requested window.
+async function storedFixtures(env, from, to) {
+  try { await syncFixtures(env, 3); } catch (e) { /* keep whatever is already stored */ }
+  const a = Math.floor(Date.parse(from + "T00:00:00Z") / 1000);
+  const b = Math.floor(Date.parse(to + "T23:59:59Z") / 1000);
+  if (!(a > 0 && b > a)) return [];
+  const rows = (await env.DB.prepare(
+    "SELECT id,league,home,away,home_logo,away_logo,kickoff FROM z_cmatches WHERE kickoff BETWEEN ? AND ? ORDER BY kickoff"
+  ).bind(a, b).all()).results || [];
+  return rows.map((r) => ({
+    ext_id: null, home: r.home, away: r.away,
+    home_crest: r.home_logo || null, away_crest: r.away_logo || null,
+    kickoff: r.kickoff, comp: r.league, provider: "highlightly", source_id: r.id,
+  }));
+}
 async function adminFixtures(env, q) {
   const comps = String(q.get("comps") || "PL,PD,SA").split(",").filter((c) => FD_CODE[c]);
   if (!comps.length) return fail("bad_comps");
   const replay = q.get("mode") === "replay";
+  const from = String(q.get("from") || "");
+  const to = String(q.get("to") || "");
+  if (!replay && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to))) return fail("bad_dates");
   const out = [];
+  const problems = [];
+  // One failing competition must never hide the other two.
   for (const c of comps) {
     let path;
     if (replay) {
@@ -1083,18 +1104,23 @@ async function adminFixtures(env, q) {
       if (!(season >= 2000 && season <= 2100) || !(round >= 1 && round <= 60)) return fail("bad_round");
       path = `/competitions/${FD_CODE[c]}/matches?season=${season}&matchday=${round}`;
     } else {
-      const from = String(q.get("from") || ""), to = String(q.get("to") || "");
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return fail("bad_dates");
       path = `/competitions/${FD_CODE[c]}/matches?dateFrom=${from}&dateTo=${to}`;
     }
     const r = await fdo(env, path);
-    if (r.error) return json({ ok: false, error: r.error, detail: r.detail }, 502);
+    if (r.error) { problems.push({ code: r.error, msg: r.detail || r.error }); continue; }
     for (const m of r.data.matches || []) {
       if (!replay && m.status !== "SCHEDULED" && m.status !== "TIMED") continue;
-      out.push({ ext_id: m.id, home: m.homeTeam.shortName || m.homeTeam.name, away: m.awayTeam.shortName || m.awayTeam.name, home_crest: m.homeTeam.crest || null, away_crest: m.awayTeam.crest || null, kickoff: Math.floor(Date.parse(m.utcDate) / 1000), comp: c });
+      out.push({ ext_id: m.id, home: m.homeTeam.shortName || m.homeTeam.name, away: m.awayTeam.shortName || m.awayTeam.name, home_crest: m.homeTeam.crest || null, away_crest: m.awayTeam.crest || null, kickoff: Math.floor(Date.parse(m.utcDate) / 1000), comp: c, provider: "football-data" });
     }
   }
-  return json({ ok: true, matches: out });
+  if (out.length) return json({ ok: true, matches: out, source: "football-data", detail: problems.length ? problems[0].msg : null });
+  if (!replay) {
+    const rows = await storedFixtures(env, from, to);
+    if (rows.length) return json({ ok: true, matches: rows, source: "highlightly", detail: problems.length ? problems[0].msg : null });
+  }
+  // the league feed itself failed: report that reason, it is the useful one
+  if (problems.length) return json({ ok: false, error: problems[0].code, detail: problems[0].msg }, 502);
+  return json({ ok: false, error: "no_fixtures", detail: "ما في مباريات بهالتواريخ — جرّب توسّع المدى يوم أو يومين." }, 200);
 }
 async function adminFetchResults(env, q, ctx) {
   const rows = (await env.DB.prepare("SELECT id,ext_id FROM z_matches WHERE round_id=? AND ext_id IS NOT NULL ORDER BY id").bind(Number(q.get("round_id"))).all()).results || [];

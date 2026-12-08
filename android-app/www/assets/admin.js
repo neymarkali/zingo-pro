@@ -119,10 +119,16 @@ export function openAdminScreen({ toast }) {
     grid.replaceChildren(h("div", "small muted", "عم نجلب…"));
     picked = [];
     createBtn.disabled = true;
+    fx.disabled = true;
     try {
       const r = await api.admin.fixtures(fromI.value, toI.value, pass);
       grid.replaceChildren();
-      if (!r.matches.length) grid.append(h("div", "small muted", "ما في مباريات بهالتواريخ."));
+      if (!r.matches || !r.matches.length) {
+        grid.append(h("div", "small muted", r.detail || "ما في مباريات بهالتواريخ — جرّب توسّع المدى يوم أو يومين."));
+        say(r.detail || "ما في مباريات بهالتواريخ.");
+        return;
+      }
+      grid.append(h("div", "small muted", r.matches.length + " مباراة" + (r.source === "highlightly" ? " · من مزوّد المباريات" : "") + (r.detail ? " · " + r.detail : "")));
       r.matches.forEach((m, i) => {
         const row = h("label", "adm-item adm-pick");
         const cb = h("input");
@@ -138,7 +144,11 @@ export function openAdminScreen({ toast }) {
         row.lastChild.append(d);
         grid.append(row);
       });
-    } catch (e) { grid.replaceChildren(); fail(e); }
+    } catch (e) {
+      const msg = errorText(e) || "ما قدرنا نجلب المباريات.";
+      grid.replaceChildren(h("div", "small muted", msg));
+      say(msg);
+    } finally { fx.disabled = false; }
   };
 
   createBtn.onclick = async () => {

@@ -6,10 +6,11 @@ const TOKEN_KEY = "zingo.token";
 const CACHE_PREFIX = "zingo.cache:";
 
 export class ApiError extends Error {
-  constructor(code, status) {
+  constructor(code, status, detail) {
     super(code || "error");
     this.code = code || "error";
     this.status = status || 0;
+    this.detail = detail || "";
   }
 }
 
@@ -147,7 +148,7 @@ async function request(path, { method = "GET", body, pass } = {}) {
       await session();
       return request(path, { method, body, pass });
     }
-    throw new ApiError((data && data.error) || "http_" + res.status, res.status);
+    throw new ApiError((data && data.error) || "http_" + res.status, res.status, (data && data.detail) || "");
   }
   return data;
 }
@@ -236,6 +237,8 @@ export const ERRORS = {
   code_expired: "خلص وقت الكود (١٠ دقايق) — اطلب كود جديد.",
   bad_code: "الكود غير صحيح.",
   no_telegram_account: "هالرقم مش مربوط بتلغرام — افتح البوت وشارك رقمك مرة واحدة، وبعدها جرّب.",
+  no_fixtures: "ما في مباريات بهالتواريخ — جرّب توسّع المدى.",
+  admin_pass_unset: "لازم تحدد كلمة سر الإدارة بالـWorker (ADMIN_PASS).",
   round_locked: "قفل الوقت — ما عاد ينفع التوقع.",
   empty_pick: "اختَر توقع واحد على الأقل.",
   boost_used: "استعملت البوست بهالجولة.",
@@ -248,4 +251,4 @@ export const ERRORS = {
   vip_only: "هالخيار لـ VIP بس.",
   pro_only: "هالخيار لـ PRO أو VIP.",
 };
-export const errorText = (e) => ERRORS[e && e.code] || "صار خطأ، جرّب كمان مرة.";
+export const errorText = (e) => (e && e.detail) || ERRORS[e && e.code] || "صار خطأ، جرّب كمان مرة.";
