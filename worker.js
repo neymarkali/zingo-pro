@@ -1414,12 +1414,37 @@ async function handleTelegram(request, env) {
     } else if (/^\/(codes|bets|tips)\b/i.test(text)) {
       const msg = formatBetCodes(await getBetCodes(env));
       await tgCall(env, "sendMessage", { chat_id: chat, text: msg, parse_mode: "HTML" });
-    } else if (/^\/(apk|download|app)\b/i.test(text)) {
+    } else if (/^\/(apk|download|app|install)\b/i.test(text)) {
       const url = await getApkUrl(env);
       if (!url) {
         await tgCall(env, "sendMessage", { chat_id: chat, text: "📱 رابط APK غير متوفر حالياً. تواصل مع الإدارة." });
       } else {
-        await tgCall(env, "sendMessage", { chat_id: chat, text: "📱 تحميل تطبيق ZINGO (APK):\n" + url, parse_mode: "HTML" });
+        await tgCall(env, "sendMessage", {
+          chat_id: chat,
+          text: "📱 تحميل تطبيق ZINGO (APK):\n<code>" + url + "</code>\n\nاضغط على الرابط أعلاه لنسخه، أو على الزر للتحميل direct.",
+          parse_mode: "HTML",
+          reply_markup: { inline_keyboard: [[{ text: "⬇️ تحميل APK", url: url }]] },
+        });
+      }
+    } else if (text.startsWith("/broadcastapk")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        const url = await getApkUrl(env);
+        if (!url) {
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "❌ لم يتم تعيين رابط APK. استخدم /setapk أولاً." });
+        } else {
+          const ids = new Set();
+          try { const rows = await env.DB.prepare("SELECT tg FROM z_contacts").all(); for (const r of (rows && rows.results) || []) if (r && r.tg) ids.add(String(r.tg)); } catch (e) {}
+          try { const rows = await env.DB.prepare("SELECT tg FROM z_players").all(); for (const r of (rows && rows.results) || []) if (r && r.tg) ids.add(String(r.tg)); } catch (e) {}
+          const msg = "📱 تحميل تطبيق ZINGO (APK):\n<code>" + url + "</code>";
+          let sent = 0;
+          for (const id of ids) {
+            const r = await tgCall(env, "sendMessage", { chat_id: id, text: msg, parse_mode: "HTML", reply_markup: { inline_keyboard: [[{ text: "⬇️ تحميل APK", url: url }] ] } });
+            if (r && r.ok) sent++;
+          }
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم إرسال رابط APK إلى " + sent + " مستخدم." });
+        }
       }
     } else if (text.startsWith("/start")) {
       await setMenuForChat(env, chat, appUrl, false);
