@@ -123,9 +123,10 @@ export function session() {
   return sessionPromise;
 }
 
-async function request(path, { method = "GET", body } = {}) {
+async function request(path, { method = "GET", body, pass } = {}) {
   await session();
   const headers = { "X-Session-Token": store.token() };
+  if (pass) headers["X-Admin-Pass"] = pass;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let res;
   try {
@@ -144,7 +145,7 @@ async function request(path, { method = "GET", body } = {}) {
       store.saveToken("");
       sessionPromise = null;
       await session();
-      return request(path, { method, body });
+      return request(path, { method, body, pass });
     }
     throw new ApiError((data && data.error) || "http_" + res.status, res.status);
   }
@@ -186,11 +187,29 @@ export const api = {
   predict: (body) => request("/api/predict", { method: "POST", body }),
   total: (roundId, guess) => request("/api/total", { method: "POST", body: { round_id: roundId, guess } }),
   ranking: (tier) => request("/api/ranking?tier=" + encodeURIComponent(tier)),
-  champions: (limit = 8) => request("/api/champions?limit=" + limit),
+  champions: (limit = 8, tier) => request("/api/champions?limit=" + limit + (tier ? "&tier=" + encodeURIComponent(tier) : "")),
   consent: (version) => request("/api/consent", { method: "POST", body: { version } }),
   profile: (body) => request("/api/profile", { method: "POST", body }),
   pushRegister: (token, platform = "android") => request("/api/push/register", { method: "POST", body: { token, platform } }),
   pushUnregister: (token) => request("/api/push/unregister", { method: "POST", body: { token } }),
+  admin: {
+    rounds: (pass) => request("/api/admin/rounds", { pass }),
+    fixtures: (from, to, pass) => request("/api/admin/fixtures?from=" + from + "&to=" + to, { pass }),
+    results: (roundId, pass) => request("/api/admin/results?round_id=" + roundId, { pass }),
+    players: (q, pass) => request("/api/admin/players?q=" + encodeURIComponent(q || ""), { pass }),
+    round: (body, pass) => request("/api/admin/round", { method: "POST", body, pass }),
+    result: (body, pass) => request("/api/admin/result", { method: "POST", body, pass }),
+    settle: (body, pass) => request("/api/admin/settle", { method: "POST", body, pass }),
+    grant: (body, pass) => request("/api/admin/grant", { method: "POST", body, pass }),
+    deleteRound: (roundId, pass) => request("/api/admin/round/delete", { method: "POST", body: { round_id: roundId }, pass }),
+  },
+};
+
+/* The admin password is typed once on this device and only ever sent to the Worker. */
+const PASS_KEY = "zingo.adminPass";
+export const adminPass = {
+  get() { try { return localStorage.getItem(PASS_KEY) || ""; } catch { return ""; } },
+  set(v) { try { v ? localStorage.setItem(PASS_KEY, v) : localStorage.removeItem(PASS_KEY); } catch { /* storage disabled */ } },
 };
 
 /** Loads from the network and mirrors the last good answer on the device. */

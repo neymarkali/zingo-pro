@@ -757,7 +757,7 @@ function champsHTML(){
     ${CHAMPS.map(r=>{const pz=r.prizes||[];return `<div class="stack" style="gap:6px;border-top:1px solid var(--line);padding-top:8px">
       <div class="row"><b class="grow">${esc(r.title||('جولة '+r.id))}</b><span class="pill">${esc(tierName[r.tier]||r.tier)}</span></div>
       <div class="sm mute">${r.players} مشارك · مجموع الأهداف ${r.total_goals==null?'—':r.total_goals}</div>
-      ${(r.top||[]).map((x,i)=>`<div class="rk" style="border:0;padding:0"${x.key?` data-a="pview" data-v="${esc(x.key)}"`:''}>${MEDALS[i+1]}<span class="grow"><b>${x.me?esc(S.name||'أنا'):esc(x.name)}</b>${r.tier!=='free'&&Number(pz[i]||0)>0?` <span class="mute">· ${Number(pz[i]).toLocaleString('en-US')} ل.س</span>`:''}</span><b class="pt">${x.points}</b></div>`).join('')}
+      ${(r.top||[]).map((x,i)=>`<div class="rk" style="border:0;padding:0"${x.key?` data-a="pview" data-v="${esc(x.key)}"`:''}>${MEDALS[i+1]}${avatarHTML(x.frame||'none',x.emblem,'mini')}<span class="grow"><b>${x.me?esc(S.name||'أنا'):esc(x.name)}</b>${r.tier!=='free'&&Number(pz[i]||0)>0?` <span class="mute">· ${Number(pz[i]).toLocaleString('en-US')} ل.س</span>`:''}</span><b class="pt">${x.points}</b></div>`).join('')}
     </div>`}).join('')}</div>`;
 }
 function rankHTML(){
@@ -1256,17 +1256,13 @@ async function vipCinematic(){
   catch(e){try{v.muted=true;await v.play();wrap.addEventListener('pointerdown',unmute)}catch(e2){finish()}}
 }
 
-/* Choose the transition that fits where the player is coming from. */
+/* One scene only: the commissioned film when a PRO subscriber upgrades to VIP.
+   Every other switch (FREE, PRO, back) is instant — no canvas transitions. */
 async function enterWorld(to){
   if(cineBusy){S.tier=to;await loadRound(to);render();return}
   const from=S.tier;
   if(from!==to&&to==='vip'&&from==='pro'){await vipCinematic();await loadRound(to);S.tier=to;render();return}
-  await loadRound(to);
-  if(from===to||(to==='free'&&from==='menu')){S.tier=to;render();return}
-  if(to==='vip'&&(from==='free'||from==='menu'))return armorCinematic(to);
-  if(to==='pro'&&(from==='free'||from==='menu'))return worldWarp(to);
-  if(to==='free'&&(from==='pro'||from==='vip'))return worldWarp(to);
-  return cinematic(to);
+  S.tier=to;await loadRound(to);render();
 }
 
 /* ---------- Events ---------- */
@@ -1374,7 +1370,8 @@ async function loadRank(){
 }
 async function loadChamps(){
   if(!API.on)return;
-  const r=await API.call('/api/champions?limit=8');if(!r.ok)return;
+  const t=['free','pro','vip'].includes(S.tier)?S.tier:'';
+  const r=await API.call('/api/champions?limit=8'+(t?'&tier='+encodeURIComponent(t):''));if(!r.ok)return;
   CHAMPS=r.rounds||[];
 }
 async function boot(){

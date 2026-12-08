@@ -179,7 +179,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Session-Token, X-Telegram-Init-Data, X-Dev-User",
+  "Access-Control-Allow-Headers": "Content-Type, X-Session-Token, X-Telegram-Init-Data, X-Dev-User, X-Admin-Pass",
   "Access-Control-Max-Age": "86400",
 };
 function json(data, status = 200) {
@@ -190,6 +190,15 @@ function json(data, status = 200) {
 }
 const fail = (error, status = 400) => json({ ok: false, error }, status);
 const adminIds = (env) => new Set(String(env.ADMIN_IDS || "994708968").split(",").map((s) => s.trim()));
+// The admin panel of the standalone app: ADMIN_PASS is a Worker secret the owner sets;
+// it only ever travels in the X-Admin-Pass header over HTTPS and is compared in constant time.
+function adminPassOk(env, given) {
+  const want = String(env.ADMIN_PASS || "");
+  if (!want || !given || want.length !== given.length) return false;
+  let d = 0;
+  for (let i = 0; i < want.length; i++) d |= want.charCodeAt(i) ^ given.charCodeAt(i);
+  return d === 0;
+}
 
 // ---------- Telegram auth ----------
 const hex = (b) => Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -785,20 +794,22 @@ async function ranking(env, user, tier, roundId) {
 
 // ---------- hall of champions ----------
 // One row per settled round with its top three, so the app keeps a permanent history of winners.
-async function champions(env, user, limit) {
+async function champions(env, user, limit, tier) {
   const lim = Math.min(24, Math.max(1, Number(limit) || 12));
-  const rs = (await env.DB.prepare("SELECT id, tier, title, total_goals FROM z_rounds WHERE status='settled' ORDER BY id DESC LIMIT ?").bind(lim).all()).results || [];
+  // every competition keeps its own hall of fame: FREE champions never show in PRO or VIP
+  const t = ["free", "pro", "vip"].includes(tier) ? tier : null;
+  const rs = (await env.DB.prepare("SELECT id, tier, title, total_goals FROM z_rounds WHERE status='settled'" + (t ? " AND tier=?2" : "") + " ORDER BY id DESC LIMIT ?1").bind(lim, ...(t ? [t] : [])).all()).results || [];
   const rounds = [];
   for (const r of rs) {
     const top = ((await env.DB.prepare(
-      `SELECT pl.tg, pl.name, pl.name_key, pl.emblem,
+      `SELECT pl.tg, pl.name, pl.name_key, pl.emblem, pl.frame,
          COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=pl.tg AND round_id=?1),0)
          + COALESCE((SELECT points FROM z_totals WHERE tg=pl.tg AND round_id=?1),0) AS pts
        FROM z_players pl
        WHERE pl.tg IN (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)
        ORDER BY pts DESC, pl.name LIMIT 3`
     ).bind(r.id).all()).results || []).map((x, i) => ({
-      rank: i + 1, name: x.name || "لاعب", key: x.name_key || null, emblem: x.emblem, points: Number(x.pts) || 0, me: x.tg === user.id,
+      rank: i + 1, name: x.name || "لاعب", key: x.name_key || null, emblem: x.emblem, frame: x.frame || null, points: Number(x.pts) || 0, me: x.tg === user.id,
     }));
     if (!top.length) continue;
     const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
@@ -1382,7 +1393,7 @@ export default {
         case "/api/predict": return post ? predict(env, user, body, ctx) : fail("method", 405);
         case "/api/total": return post ? saveTotal(env, user, body) : fail("method", 405);
         case "/api/ranking": return ranking(env, user, q.get("tier") || "free", Number(q.get("id")) || 0);
-        case "/api/champions": return champions(env, user, q.get("limit"));
+        case "/api/champions": return champions(env, user, q.get("limit"), q.get("tier"));
         case "/api/rank": return rankMe(env, user);
         case "/api/rank/leaderboard": return rankLeaderboard(env, user, q.get("limit"));
         case "/api/player": return publicPlayer(env, q.get("key"));
@@ -1390,7 +1401,9 @@ export default {
         case "/api/push/unregister": return post ? unregisterPush(env, user, body) : fail("method", 405);
       }
       if (url.pathname.startsWith("/api/admin/")) {
-        if (!adminIds(env).has(user.id)) return fail("forbidden", 403);
+        const pass = request.headers.get("X-Admin-Pass") || "";
+        if (pass && !env.ADMIN_PASS) return fail("admin_pass_unset", 503);
+        if (!adminIds(env).has(user.id) && !adminPassOk(env, pass)) return fail("forbidden", 403);
         if (url.pathname === "/api/admin/rounds") return adminRounds(env);
         if (url.pathname === "/api/admin/fixtures") return adminFixtures(env, q);
         if (url.pathname === "/api/admin/results") return adminFetchResults(env, q, ctx);
