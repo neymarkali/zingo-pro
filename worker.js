@@ -286,6 +286,17 @@ async function botLink(env) {
   const u = await botUsername(env);
   return u ? "https://t.me/" + u : "";
 }
+// APK download link: stored in z_meta so the owner can change it without redeploying.
+// Falls back to the APK_URL Worker secret/env var when nothing is stored yet.
+async function getApkUrl(env) {
+  const row = await env.DB.prepare("SELECT v FROM z_meta WHERE k='apk_url'").first().catch(() => null);
+  if (row && row.v) return String(row.v);
+  return String(env.APK_URL || "").trim();
+}
+async function setApkUrl(env, url) {
+  await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('apk_url',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+    .bind(String(url || "").trim()).run();
+}
 // The Telegram account behind a phone number. The number reaches us only when the
 // player shares their contact with the bot (the keyboard button in /start).
 async function accountForPhone(env, key) {
@@ -1308,7 +1319,28 @@ async function handleTelegram(request, env) {
   const appUrl = new URL(request.url).origin + "/";
   if (upd.message && typeof upd.message.text === "string") {
     const chat = upd.message.chat.id;
-    if (upd.message.text.startsWith("/start")) {
+    const fromId = String((upd.message.from && upd.message.from.id) || chat);
+    const text = upd.message.text.trim();
+    if (text.startsWith("/setapk")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        const url = text.replace(/^\/setapk\s*/i, "").trim();
+        if (!/^https?:\/\//i.test(url)) {
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "❌ أرسل الرابط بعد الأمر، مثال:\n/setapk https://example.com/app.apk" });
+        } else {
+          await setApkUrl(env, url);
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم حفظ رابط APK.\n" + url });
+        }
+      }
+    } else if (/^\/(apk|download|app)\b/i.test(text)) {
+      const url = await getApkUrl(env);
+      if (!url) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "📱 رابط APK غير متوفر حالياً. تواصل مع الإدارة." });
+      } else {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "📱 تحميل تطبيق ZINGO (APK):\n" + url, parse_mode: "HTML" });
+      }
+    } else if (text.startsWith("/start")) {
       await setMenuForChat(env, chat, appUrl, false);
       await tgCall(env, "sendMessage", {
         chat_id: chat,
@@ -1316,10 +1348,10 @@ async function handleTelegram(request, env) {
         reply_markup: { inline_keyboard: [[{ text: "✅ أوافق", callback_data: "accept_terms" }, { text: "📄 الشروط الكاملة", callback_data: "show_terms" }]] },
       });
       await tgCall(env, "sendMessage", { chat_id: chat, text: PHONE_ASK_TEXT, reply_markup: PHONE_ASK_KB });
-    } else if (/^\/phone\b/.test(upd.message.text.trim())) {
+    } else if (/^\/phone\b/.test(text)) {
       await tgCall(env, "sendMessage", { chat_id: chat, text: PHONE_ASK_TEXT, reply_markup: PHONE_ASK_KB });
     } else {
-      await tgCall(env, "sendMessage", { chat_id: chat, text: "اكتب /start عشان تبلّش 👋" });
+      await tgCall(env, "sendMessage", { chat_id: chat, text: "اكتب /start عشان تبلّش 👋\nأو /apk لتحميل التطبيق." });
     }
   }
   // the shared contact: the only way to know which Telegram account owns the number
@@ -1443,6 +1475,7 @@ export default {
       }
       if (url.pathname.startsWith("/api/challenge")) return handleChallenge(request, env, user, url.pathname, q, body);
       switch (url.pathname) {
+        case "/api/apk": return json({ ok: true, url: await getApkUrl(env) });
         case "/api/me": return me(env, user);
         case "/api/profile": return post ? saveProfile(env, user, body) : fail("method", 405);
         case "/api/consent": return post ? acceptConsent(env, user, body) : fail("method", 405);
@@ -1467,6 +1500,14 @@ export default {
         if (url.pathname === "/api/admin/players") return adminPlayers(env, q.get("q"));
         if (url.pathname === "/api/admin/lineup") return handleChallenge(request, env, user, url.pathname, q, body);
         if (url.pathname === "/api/admin/sync") return handleChallenge(request, env, user, url.pathname, q, body);
+        if (url.pathname === "/api/admin/apk") {
+          if (request.method === "GET") { const u = await getApkUrl(env); return json({ ok: true, url: u }); }
+          if (!post) return fail("method", 405);
+          const u = String((body && (body.url || body.apk_url)) || "").trim();
+          if (!/^https?:\/\//i.test(u)) return fail("bad_url");
+          await setApkUrl(env, u);
+          return json({ ok: true, url: u });
+        }
         if (!post) return fail("method", 405);
         if (url.pathname === "/api/admin/round/delete") return adminDeleteRound(env, body);
         if (url.pathname === "/api/admin/round") return adminRound(env, body);
