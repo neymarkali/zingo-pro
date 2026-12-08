@@ -309,7 +309,9 @@ async function setBetCodes(env, text) {
     .bind(String(text || "").trim()).run();
 }
 function formatBetCodes(text) {
-  return "🎯 أكواد المراهنات المتراكمة — ZINGO\n━━━━━━━━━━━━━━━━━━\n" + String(text || "").trim() + "\n━━━━━━━━━━━━━━━━━━\n⚠️ للترفيه فقط • accumulator\n📲 افتح ZINGO وسجّل توقعاتك";
+  // Wrap every code (5+ digits) in <code> so tapping it copies instantly in Telegram.
+  const body = String(text || "").trim().replace(/(\d{5,})/g, "<code>$1</code>");
+  return "🎯 أكواد المراهنات المتراكمة — ZINGO\n━━━━━━━━━━━━━━━━━━\n" + body + "\n━━━━━━━━━━━━━━━━━━\n⚠️ للترفيه فقط • accumulator\n📲 افتح ZINGO وسجّل توقعاتك";
 }
 // The Telegram account behind a phone number. The number reaches us only when the
 // player shares their contact with the bot (the keyboard button in /start).
