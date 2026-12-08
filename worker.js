@@ -1093,6 +1093,27 @@ async function adminDeleteRound(env, b) {
   return json({ ok: true });
 }
 
+// Wipe the whole competition (rounds, matches, picks, totals, ranks, XP, achievements,
+// awards) so a new season/launch starts clean. Player profiles, subscriptions, contacts,
+// consent and push tokens are kept.
+async function adminReset(env) {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM z_picks"),
+    env.DB.prepare("DELETE FROM z_totals"),
+    env.DB.prepare("DELETE FROM z_matches"),
+    env.DB.prepare("DELETE FROM z_rounds"),
+    env.DB.prepare("DELETE FROM z_ranks"),
+    env.DB.prepare("DELETE FROM z_xp"),
+    env.DB.prepare("DELETE FROM z_ach"),
+    env.DB.prepare("DELETE FROM z_awards"),
+    env.DB.prepare("DELETE FROM z_challenge_picks"),
+    env.DB.prepare("DELETE FROM z_challenge_captain"),
+    env.DB.prepare("DELETE FROM z_challenges"),
+  ]);
+  // keep z_meta (apk_url) intact
+  return json({ ok: true });
+}
+
 // ---------- football-data.org (fixtures and final scores) ----------
 // Key: FOOTBALL_DATA_ORG_TOKEN.
 const FD_CODE = { PL: "PL", PD: "PD", SA: "SA" };
@@ -1321,7 +1342,15 @@ async function handleTelegram(request, env) {
     const chat = upd.message.chat.id;
     const fromId = String((upd.message.from && upd.message.from.id) || chat);
     const text = upd.message.text.trim();
-    if (text.startsWith("/setapk")) {
+    if (text.startsWith("/reset")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        await ensureSchema(env);
+        await adminReset(env);
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم تصفير كل النقاط والجولات. انطلاقة جديدة." });
+      }
+    } else if (text.startsWith("/setapk")) {
       if (!adminIds(env).has(fromId)) {
         await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
       } else {
@@ -1514,6 +1543,7 @@ export default {
         if (url.pathname === "/api/admin/result") return adminResult(env, body, ctx);
         if (url.pathname === "/api/admin/settle") return adminSettle(env, body, ctx);
         if (url.pathname === "/api/admin/grant") return adminGrant(env, body);
+        if (url.pathname === "/api/admin/reset") return adminReset(env);
       }
       return fail("not_found", 404);
     } catch (e) {

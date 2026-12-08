@@ -20,6 +20,7 @@ const S = {
   champions: null,
   stale: false,
   pending: {},   // matchId -> {wdl, btts, combo} before the save round-trips
+  openM: null,
   totalGuess: "",
 };
 
@@ -546,6 +547,17 @@ function matchCard(m) {
 
   const cur = pickOf(m);
   const locked = m.locked || (S.round.round && S.round.round.status === "settled");
+  const open = S.openM === m.id;
+
+  // arrow button that opens/closes the match options (keeps the list compact)
+  const tog = el("button", "mtog" + (open ? " on" : ""));
+  const saved = !!(m.pick && (m.pick.wdl || m.pick.btts || m.pick.combo));
+  tog.textContent = saved ? "✔ توقعك محفوظ · " : "";
+  tog.textContent += open ? "إخفاء الخيارات ▲" : "فتح الخيارات ▼";
+  tog.onclick = () => { S.openM = open ? null : m.id; render(); };
+  card.append(tog);
+
+  if (!open) return card;
 
   // The fixture names are English, so the options that carry them are written
   // in Latin script and forced LTR: an Arabic label wrapped around an English

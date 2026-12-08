@@ -203,6 +203,7 @@ export const api = {
     settle: (body, pass) => request("/api/admin/settle", { method: "POST", body, pass }),
     grant: (body, pass) => request("/api/admin/grant", { method: "POST", body, pass }),
     deleteRound: (roundId, pass) => request("/api/admin/round/delete", { method: "POST", body: { round_id: roundId }, pass }),
+    reset: (pass) => request("/api/admin/reset", { method: "POST", pass }),
   },
 };
 

@@ -177,7 +177,14 @@ export function openAdminScreen({ toast }) {
   const list = h("div", "adm-list");
   rs2.append(list);
   const reload = button("تحديث الجولات");
-  rs2.append(reload);
+  const resetBtn = button("تصفير كل النقاط والجولات");
+  resetBtn.onclick = async () => {
+    if (!confirm("تصفير كل النقاط والجولات؟ لا يمكن التراجع.")) return;
+    resetBtn.disabled = true;
+    try { await api.admin.reset(pass); say("تم التصفير ✅"); loadRounds(); }
+    catch (e) { fail(e); resetBtn.disabled = false; }
+  };
+  rs2.append(reload, resetBtn);
 
   async function loadRounds() {
     list.replaceChildren(h("div", "small muted", "عم نحمّل الجولات…"));

@@ -373,3 +373,6 @@ body {
 .adm-score { width: 46px; text-align: center; padding: 7px 4px; border-radius: 10px; font-family: inherit; font-weight: 800; font-size: 14px; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); color: var(--text); }
 .adm-round .btn { margin-top: 8px; }
 .adm-round .adm-row > * { flex: 1; }
+
+.mtog{display:block;width:100%;margin:6px 0 0;padding:6px;border-radius:10px;background:transparent;border:1px dashed var(--line);color:var(--accent2);font-weight:700;font-size:12px;font-family:inherit;cursor:pointer}
+.mtog.on{border-style:solid}
