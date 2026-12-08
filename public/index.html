@@ -103,9 +103,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 .sc i{font-style:normal;opacity:.6}
 .mk{border-top:1px dashed var(--line);padding-top:7px}
 .mk .t{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--mute);margin-bottom:5px;font-weight:700}
-.opts{display:grid;gap:7px}.o2{grid-template-columns:repeat(2,1fr)}.o3{grid-template-columns:repeat(3,1fr)}
+.opts{display:grid;gap:7px;direction:ltr}.o2{grid-template-columns:repeat(2,1fr)}.o3{grid-template-columns:repeat(3,1fr)}
 /* options whose label is Latin (team names, w1/D/w2, BTTS) must never be re-ordered by the RTL page */
-.crow{display:grid;grid-template-columns:auto 1fr 1fr;gap:7px;align-items:center;margin-top:7px}.crow .cl{font:800 10px/1.2 'Barlow Condensed',sans-serif;letter-spacing:.12em;color:var(--mute);direction:ltr;white-space:nowrap}
+.crow{display:grid;grid-template-columns:auto 1fr 1fr;gap:7px;align-items:center;margin-top:7px;direction:ltr}.crow .cl{font:800 10px/1.2 'Barlow Condensed',sans-serif;letter-spacing:.12em;color:var(--mute);direction:ltr;white-space:nowrap}
 .o.ltr{direction:ltr;font-size:11.5px;line-height:1.2}
 .o{position:relative;padding:7px 3px;border-radius:10px;background:var(--bg2);border:1px solid var(--line);font-weight:800;font-size:13px;transition:transform .12s,background .2s,border-color .2s,box-shadow .2s}
 .o small{display:block;font-size:10px;font-weight:700;color:var(--accent2);opacity:.85;margin-top:1px}
