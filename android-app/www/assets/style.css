@@ -285,3 +285,12 @@ body {
 .cine .flare { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; opacity: 0; transition: opacity .2s; background: radial-gradient(circle at 50% 42%, rgba(255,255,255,.9), transparent 60%); }
 .cine .cine-title { position: absolute; top: 42%; left: 50%; transform: translate(-50%, -50%) scale(.8); font: italic 800 22vw/1 sans-serif; letter-spacing: .05em; color: #fff; text-shadow: 0 0 40px currentColor; opacity: 0; pointer-events: none; white-space: nowrap; }
 .cine .skip { position: absolute; top: 16px; right: 16px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.3); background: rgba(0,0,0,.4); color: #fff; font-size: 12px; cursor: pointer; }
+/* PRO -> VIP: the commissioned cinematic, full-bleed, skippable */
+#vipcine { position: fixed; inset: 0; z-index: 10001; background: #000; display: none; opacity: 1; transition: opacity .26s; }
+#vipcine.on { display: block; }
+#vipcine.fade { opacity: 0; }
+#vipcine video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+#vipcine .vbar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,.14); z-index: 2; }
+#vipcine .vbar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg,#bfe3ff,#fff); box-shadow: 0 0 12px rgba(200,235,255,.85); }
+#vipcine .skip { position: absolute; top: calc(14px + env(safe-area-inset-top,0px)); right: 16px; z-index: 2; padding: 9px 18px; border-radius: 999px; background: rgba(8,12,20,.55); border: 1px solid rgba(230,242,255,.45); color: #f2f9ff; font-weight: 800; font-size: 13.5px; }
+#vipcine .skip:active { transform: scale(.96); }

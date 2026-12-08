@@ -940,7 +940,7 @@ function pressSound() {
     out.gain.setTargetAtTime(0.0001, t + .4, .12);
   } catch (e) {}
 }
-document.addEventListener('click', (e) => { try { pressFX(e.clientX, e.clientY); pressSound(); } catch (e) {} }, true);
+document.addEventListener('click', (e) => { try { pressFX(e.clientX, e.clientY); } catch (e) {} }, true);
 
 /* ---------- Cinematic audio + transitions ---------- */
 let cineBusy = false, cineSkip = false, cineStopSound = null;
@@ -1147,10 +1147,44 @@ async function armorCinematic(to) {
   cineBusy = false;
 }
 
+/* PRO -> VIP: the commissioned cinematic film, skippable */
+async function vipCinematic(to) {
+  const wrap = $('#vipcine'), v = $('#vipvid'), bar = $('#vipbar'), sk = $('#vipskip');
+  if (!wrap || !v) { S.tier = to; render(); await refresh(true); return; }
+  let done = false;
+  const finish = async () => {
+    if (done) return; done = true;
+    try { v.pause(); } catch (e) {}
+    wrap.classList.add('fade'); await sleep(240);
+    wrap.classList.remove('on', 'fade'); wrap.hidden = true;
+    try { v.removeAttribute('src'); v.load(); } catch (e) {}
+    sk.onclick = null; v.onended = null; v.onerror = null; v.ontimeupdate = null;
+    try { v.muted = false; } catch (e) {}
+    try { document.documentElement.dataset.tier = to; } catch (e) {}
+    S.tier = to;
+    document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
+    render(); await refresh(true);
+    cineBusy = false;
+  };
+  cineBusy = true;
+  bar.style.width = '0%';
+  wrap.hidden = false; wrap.classList.add('on');
+  sk.onclick = () => { finish(); };
+  v.onended = finish;
+  v.onerror = () => finish();
+  v.ontimeupdate = () => { try { bar.style.width = (v.currentTime / (v.duration || 15) * 100).toFixed(1) + '%'; } catch (e) {} };
+  const unmute = () => { try { v.muted = false; v.volume = 1; } catch (e) {} wrap.removeEventListener('pointerdown', unmute); };
+  v.src = './media/vip-cinematic.mp4';
+  try { v.load(); } catch (e) {}
+  try { v.currentTime = 0; v.muted = false; v.volume = 1; const p = v.play(); if (p && p.catch) await p; }
+  catch (e) { try { v.muted = true; await v.play(); wrap.addEventListener('pointerdown', unmute); } catch (e2) { finish(); } }
+}
+
 async function enterWorld(to) {
   if (cineBusy) { S.tier = to; render(); await refresh(true); return; }
   const from = S.tier;
   if (from === to) { try { document.documentElement.dataset.tier = to; } catch (e) {} S.tier = to; render(); await refresh(true); return; }
+  if (to === 'vip' && from === 'pro') return vipCinematic(to);
   if (to === 'vip') return armorCinematic(to);
   if (to === 'pro' && (from === 'free')) return worldWarp(to);
   if (to === 'free' && (from === 'pro' || from === 'vip')) return worldWarp(to);

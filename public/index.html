@@ -178,6 +178,15 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outlin
 #cine .fl{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
 #cine .tt{position:absolute;left:0;right:0;top:46%;text-align:center;font:italic 800 clamp(40px,13vw,72px)/1 var(--f-logo);letter-spacing:.08em;opacity:0;transform:scale(.8);direction:ltr}
 #cine .skip{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));inset-inline-start:16px;z-index:2;padding:8px 16px;border-radius:999px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.3);font-weight:700;font-size:13px}
+/* PRO -> VIP: the commissioned cinematic plays full-bleed with a skip control */
+#vipcine{position:fixed;inset:0;z-index:60;display:none;background:#000;opacity:1;transition:opacity .26s}
+#vipcine.on{display:block}
+#vipcine.fade{opacity:0}
+#vipcine video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+#vipcine .vbar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.14);z-index:2}
+#vipcine .vbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#bfe3ff,#fff);box-shadow:0 0 12px rgba(200,235,255,.85)}
+#vipcine .skip{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));inset-inline-end:16px;z-index:2;padding:9px 18px;border-radius:999px;background:rgba(8,12,20,.55);border:1px solid rgba(230,242,255,.45);color:#f2f9ff;font-weight:800;font-size:13.5px;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+#vipcine .skip:active{transform:scale(.96)}
 /* Round coronation: the top three of a settled round */
 #crown{position:fixed;inset:0;z-index:70;display:none;overflow-y:auto;opacity:0;transition:opacity .22s;background:radial-gradient(120% 65% at 50% 0%,rgba(255,214,107,.16),transparent 60%),radial-gradient(100% 55% at 50% 100%,rgba(92,208,255,.12),transparent 65%),#05070d}
 #crown.on{display:flex;opacity:1;align-items:center;justify-content:center;padding:calc(16px + env(safe-area-inset-top,0px)) 16px calc(16px + env(safe-area-inset-bottom,0px))}
@@ -326,6 +335,7 @@ input.tx{width:100%;background:var(--bg2);color:var(--fg);border:1px solid var(-
 </style>
 <div id="amb"></div><div id="app"></div>
 <div id="cine"><canvas id="cv"></canvas><div class="fl" id="fl"></div><div class="tt" id="tt"></div><button class="skip" id="skip">تخطي</button></div>
+<div id="vipcine" hidden><video id="vipvid" playsinline webkit-playsinline preload="none" poster="/media/vip-poster.jpg"></video><div class="vbar"><i id="vipbar"></i></div><button class="skip" id="vipskip">تخطي ›</button></div>
 <div id="crown" role="dialog" aria-modal="true" aria-hidden="true"></div>
 <script>
 'use strict';
@@ -1044,37 +1054,52 @@ async function worldWarp(to){
   if(cineBusy)return;cineBusy=true;cineSkip=false;
   const el=$('#cine'),cv=$('#cv'),fl=$('#fl'),tt=$('#tt'),ctx=cv.getContext('2d');
   const lite=document.documentElement.classList.contains('lite'),dpr=Math.min(window.devicePixelRatio||1,lite?1:2);
-  const W=cv.width=innerWidth*dpr,H=cv.height=innerHeight*dpr,cx=W/2,cy=H*.42;
-  const accent=to==='pro'?'#e6bf4d':'#5ac8ff',accent2=to==='pro'?'#fff2c0':'#bfeaff',glowRGB=to==='pro'?'230,190,77':'90,200,255';
-  const bgc=to==='pro'?'#080602':'#04070e';
-  el.classList.add('on');el.style.background=bgc;hap('i');
-  tt.textContent=to==='pro'?'PRO':'FREE';tt.style.top='42%';tt.style.color=accent2;tt.style.textShadow='0 0 40px '+accent;tt.style.opacity=0;
+  const W=cv.width=innerWidth*dpr,H=cv.height=innerHeight*dpr,cx=W/2,cy=H/2;
+  const isPro=to==='pro';
+  const fromCol=isPro?'#5ac8ff':'#e6bf4d',toCol=isPro?'#e6bf4d':'#5ac8ff';
+  const fromBg=isPro?'#04070e':'#080602',toBg=isPro?'#080602':'#04070e';
+  const glowRGB=isPro?'230,190,77':'90,200,255',glow=isPro?'#e6bf4d':'#5ac8ff';
+  el.classList.add('on');el.style.background=fromBg;hap('i');
+  tt.textContent=isPro?'PRO':'FREE';tt.style.top='50%';tt.style.color=isPro?'#fff2c0':'#bfeaff';tt.style.textShadow='0 0 40px '+glow;tt.style.opacity=0;tt.style.transform='scale(.55)';
   let stop=null;try{stop=warpSound(to)}catch(e){stop=null}
-  const streaks=[...Array(lite?18:40)].map(()=>({a:Math.random()*6.283,r:Math.random(),s:.5+Math.random(),w:1+Math.random()*2.2}));
-  const D=1600,t0=performance.now();
+  const N=lite?28:72;
+  const pts=[...Array(N)].map(()=>({a:Math.random()*6.283,r:.12+Math.random()*.88,sp:.5+Math.random()*1.6,sz:(1.4+Math.random()*2.8)*dpr}));
+  const D=1500,t0=performance.now();
   await new Promise(res=>{
     $('#skip').onclick=()=>{cineSkip=true};
     (function f(now){
-      const k=Math.min((cineSkip?D:now-t0)/D,1);
-      ctx.clearRect(0,0,W,H);ctx.fillStyle=bgc;ctx.fillRect(0,0,W,H);
-      const g=ctx.createRadialGradient(cx,cy,0,cx,cy,Math.max(W,H)*.7);
-      g.addColorStop(0,'rgba('+glowRGB+','+(.06+.25*k)+')');g.addColorStop(1,'rgba(0,0,0,0)');
+      const k=Math.min((cineSkip?D:now-t0)/D,1),ms=k*D;
+      ctx.clearRect(0,0,W,H);
+      // background crossfade: old world -> new world
+      ctx.fillStyle=fromBg;ctx.fillRect(0,0,W,H);
+      ctx.globalAlpha=Math.min(1,ms/380);ctx.fillStyle=toBg;ctx.fillRect(0,0,W,H);ctx.globalAlpha=1;
+      // expanding portal ring (iris)
+      const pr=Math.min(1,ms/880),rad=Math.max(W,H)*.06+Math.max(W,H)*.92*pr;
+      const g=ctx.createRadialGradient(cx,cy,rad*.12,cx,cy,rad);
+      g.addColorStop(0,'rgba('+glowRGB+','+(.42*pr)+')');g.addColorStop(.55,'rgba('+glowRGB+','+(.14*pr)+')');g.addColorStop(1,'rgba(0,0,0,0)');
       ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
-      const maxR=Math.max(W,H)*.72,ho=Math.min(1,k*5);
-      for(const s of streaks){
-        const rr=((s.r+k*2.4)%1),rad=(.04+rr*1.15)*maxR,len=42*s.s*dpr*(.4+k);
-        ctx.globalAlpha=.5*(1-rr)*ho;ctx.strokeStyle=k>.55?accent2:accent;ctx.lineWidth=s.w*dpr;ctx.lineCap='round';
-        ctx.beginPath();ctx.moveTo(cx+Math.cos(s.a)*rad,cy+Math.sin(s.a)*rad);ctx.lineTo(cx+Math.cos(s.a)*(rad+len),cy+Math.sin(s.a)*(rad+len));ctx.stroke();
+      const ringA=Math.min(1,ms/260)*(1-Math.max(0,(ms-1180)/320));
+      ctx.globalAlpha=ringA;ctx.strokeStyle=isPro?'#fff2c0':'#bfeaff';ctx.lineWidth=(3+7*pr)*dpr;ctx.shadowColor=glow;ctx.shadowBlur=26*dpr;ctx.lineCap='round';
+      ctx.beginPath();ctx.arc(cx,cy,rad,0,6.283);ctx.stroke();ctx.shadowBlur=0;ctx.globalAlpha=1;
+      // particles spiralling into the portal
+      for(const p of pts){
+        const ang=p.a+ms*.0013*p.sp,rr=(1-p.r)*Math.max(W,H)*1.08*(1-pr)+p.r*7*dpr;
+        const x=cx+Math.cos(ang)*rr,y=cy+Math.sin(ang)*rr;
+        ctx.globalAlpha=.78*(.25+.75*pr)*(1-Math.max(0,(ms-1300)/200));
+        ctx.fillStyle=p.r>.5?toCol:fromCol;
+        ctx.beginPath();ctx.arc(x,y,p.sz,0,6.283);ctx.fill();
       }
       ctx.globalAlpha=1;
-      const tk=Math.max(0,Math.min(1,(k-.6)/.22)),outk=Math.max(0,(k-.93)/.07);
+      // flash at iris peak
+      const fk=ms>700&&ms<880?(ms-700)/180:ms>=880&&ms<1080?1-(ms-880)/200:0;
+      fl.style.opacity=String(fk*.9);
+      // wordmark
+      const tk=Math.max(0,Math.min(1,(ms-560)/460)),outk=Math.max(0,(ms-1260)/240);
       ctx.save();ctx.textAlign='center';ctx.textBaseline='middle';ctx.globalAlpha=tk*(1-outk);
-      ctx.font=`italic 800 ${Math.min(W*.3,H*.18)}px 'Barlow Condensed','Arial Narrow',Impact,sans-serif`;
-      ctx.fillStyle=accent2;ctx.shadowColor=accent;ctx.shadowBlur=30*dpr;
+      ctx.font=`italic 800 ${Math.min(W*.34,H*.2)}px 'Barlow Condensed','Arial Narrow',Impact,sans-serif`;
+      ctx.fillStyle=isPro?'#fff2c0':'#bfeaff';ctx.shadowColor=glow;ctx.shadowBlur=34*dpr;
       ctx.fillText(tt.textContent,cx,cy);ctx.restore();ctx.shadowBlur=0;
-      tt.style.opacity=String(tk*(1-outk));tt.style.transform=`scale(${.8+.25*tk})`;
-      const fk=k>.86&&k<.94?(k-.86)/.08:k>=.94&&k<1?1-(k-.94)/.06:0;
-      fl.style.opacity=String(fk*.85);
+      tt.style.opacity=String(tk*(1-outk));tt.style.transform=`scale(${.55+.45*tk})`;
       if(k>=1)return res();requestAnimationFrame(f);
     })(performance.now());
   });
@@ -1199,13 +1224,46 @@ async function armorCinematic(to){
   cineBusy=false;
 }
 
+/* ---------- PRO -> VIP: the commissioned cinematic, skippable ---------- */
+async function vipCinematic(){
+  const wrap=$('#vipcine'),v=$('#vipvid'),bar=$('#vipbar'),sk=$('#vipskip');
+  if(!wrap||!v){S.tier='vip';render();return}
+  let done=false;
+  const finish=async()=>{
+    if(done)return;done=true;
+    try{v.pause()}catch(e){}
+    wrap.classList.add('fade');await sleep(240);
+    wrap.classList.remove('on','fade');wrap.hidden=true;
+    try{v.removeAttribute('src');v.load()}catch(e){}
+    document.documentElement.style.overflow='';
+    sk.onclick=null;v.onended=null;v.onerror=null;v.ontimeupdate=null;
+    try{v.muted=false}catch(e){}
+    try{document.documentElement.dataset.tier='vip'}catch(e){}
+    S.tier='vip';render();hap('ok');cineBusy=false;
+  };
+  cineBusy=true;
+  bar.style.width='0%';
+  wrap.hidden=false;wrap.classList.add('on');
+  document.documentElement.style.overflow='hidden';
+  sk.onclick=()=>{finish()};
+  v.onended=finish;
+  v.onerror=()=>finish();
+  v.ontimeupdate=()=>{try{bar.style.width=(v.currentTime/(v.duration||15)*100).toFixed(1)+'%'}catch(e){}};
+  const unmute=()=>{try{v.muted=false;v.volume=1}catch(e){}wrap.removeEventListener('pointerdown',unmute)};
+  v.src='/media/vip-cinematic.mp4';
+  try{v.load()}catch(e){}
+  try{v.currentTime=0;v.muted=false;v.volume=1;const p=v.play();if(p&&p.catch)await p}
+  catch(e){try{v.muted=true;await v.play();wrap.addEventListener('pointerdown',unmute)}catch(e2){finish()}}
+}
+
 /* Choose the transition that fits where the player is coming from. */
 async function enterWorld(to){
   if(cineBusy){S.tier=to;await loadRound(to);render();return}
   const from=S.tier;
+  if(from!==to&&to==='vip'&&from==='pro'){await vipCinematic();await loadRound(to);S.tier=to;render();return}
   await loadRound(to);
   if(from===to||(to==='free'&&from==='menu')){S.tier=to;render();return}
-  if(to==='vip'&&(from==='pro'||from==='free'||from==='menu'))return armorCinematic(to);
+  if(to==='vip'&&(from==='free'||from==='menu'))return armorCinematic(to);
   if(to==='pro'&&(from==='free'||from==='menu'))return worldWarp(to);
   if(to==='free'&&(from==='pro'||from==='vip'))return worldWarp(to);
   return cinematic(to);
@@ -1217,7 +1275,7 @@ document.addEventListener('click',async e=>{
   const a=b.dataset.a,v=b.dataset.v,mid=+b.dataset.m;
   const lockedMatch=['pick','save','boost','ex','exs'].includes(a)?MATCHES.find(x=>x.id===mid):null;
   if((lockedMatch&&isMatchLocked(lockedMatch))||(['tgs','tgsave'].includes(a)&&isLocked())){toast('انقفل التوقع على هالمباراة، ما بتقدر تعدّل');return}
-  hap('i');try{pressFX(e.clientX,e.clientY);pressSound()}catch(err){}
+  hap('i');try{pressFX(e.clientX,e.clientY)}catch(err){}
   if(a.startsWith('ad')&&a!=='adm'){await adminEvent(a,b);return}
   if(a.startsWith('ch')&&window.CHAL){await CHAL.click(a,b);return}
   if(a==='go'){if(!gate(v))return;S.tab='play';await enterWorld(v);scrollTo(0,0);crownMaybe(v)}

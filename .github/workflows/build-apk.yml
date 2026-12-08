@@ -55,6 +55,16 @@ jobs:
       - name: Build APK (assembleDebug)
         run: cd android && ./gradlew assembleDebug --no-daemon
 
+      # Same key every run: an update installs over the previous build.
+      # The SHA-256 here must match between releases; a mismatch explains
+      # "App not installed" and means the installed app needs one uninstall.
+      - name: Verify APK signing certificate
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          SIGNER="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner"
+          "$SIGNER" verify --print-certs "$APK" | grep -Ei "SHA-256|Signer #1 cert" || true
+          "$SIGNER" verify "$APK" && echo "APK signature OK"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
