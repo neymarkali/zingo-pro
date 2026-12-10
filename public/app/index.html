@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+  <meta name="theme-color" content="#0a1224" />
+  <title>ZINGO</title>
+  <link rel="stylesheet" href="./assets/style.css" />
+</head>
+<body>
+  <div id="boot" class="boot">
+    <img class="boot-mark" src="./assets/icon.png" alt="ZINGO" />
+    <div class="boot-word">ZINGO</div>
+  </div>
+
+  <header class="top">
+    <div class="brand">
+      <span class="logo">ZINGO</span>
+      <span class="byline">Designed by ZINGO</span>
+    </div>
+    <div class="top-actions">
+      <span id="net" class="pill net" title="حالة الاتصال">متصل</span>
+      <button id="adm" class="icon-btn" aria-label="الإدارة" title="إدارة زينغو">⚙</button>
+      <button id="refresh" class="icon-btn" aria-label="تحديث">↻</button>
+    </div>
+  </header>
+
+  <div id="tiers" class="tiers" hidden>
+    <button data-tier="free" class="tier on">FREE</button>
+    <button data-tier="pro" class="tier">PRO</button>
+    <button data-tier="vip" class="tier vipsw">VIP<span class="diatag">◆ DIAMOND</span></button>
+  </div>
+
+  <!-- PRO -> VIP: commissioned cinematic film with skip -->
+  <div id="vipcine" hidden>
+    <video id="vipvid" playsinline webkit-playsinline preload="none" poster="./media/vip-poster.jpg"></video>
+    <div class="vbar"><i id="vipbar"></i></div>
+    <button id="vipskip" class="skip">تخطي ›</button>
+  </div>
+
+  <main id="screen" class="screen" aria-live="polite">
+    <div class="skeleton">
+      <div class="sk-line w60"></div>
+      <div class="sk-card"></div>
+      <div class="sk-card"></div>
+      <div class="sk-card"></div>
+    </div>
+  </main>
+
+  <nav class="tabbar" id="tabbar" hidden>
+    <button class="tab on" data-tab="matches"><i>⚽</i><span>المباريات</span></button>
+    <button class="tab" data-tab="ranking"><i>🏆</i><span>الترتيب</span></button>
+    <button class="tab" data-tab="champions"><i>👑</i><span>الأبطال</span></button>
+    <button class="tab" data-tab="me"><i>👤</i><span>حسابي</span></button>
+  </nav>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <!-- first run: standalone account, no Telegram involved -->
+  <div id="onboard" class="sheet" hidden>
+    <div class="sheet-card">
+      <div class="logo big">ZINGO</div>
+      <p class="muted">حساب مستقل على هذا الجهاز — بدون تلغرام.</p>
+      <label class="field">
+        <span>اسمك على المنصة</span>
+        <input id="ob-name" type="text" maxlength="16" autocomplete="nickname" placeholder="مثال: أبو رامي" />
+      </label>
+      <label class="check">
+        <input id="ob-consent" type="checkbox" />
+        <span>قرأت شروط الاستخدام (١٨+، المسابقة للترفيه وبلا وعد بالربح) وأوافق عليها.</span>
+      </label>
+      <button id="ob-go" class="btn primary">ابدأ</button>
+      <p id="ob-err" class="err" hidden></p>
+    </div>
+  </div>
+
+  <!-- يقرأ نسخة التطبيق المثبّتة، وبعدها يشغّل الواجهة الحيّة من السيرفر -->
+  <script src="./assets/build.js"></script>
+  <script src="./assets/boot.js"></script>
+</body>
+</html>

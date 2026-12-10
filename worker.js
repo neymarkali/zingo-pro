@@ -297,6 +297,42 @@ async function setApkUrl(env, url) {
   await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('apk_url',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
     .bind(String(url || "").trim()).run();
 }
+// Small key/value helpers on the same table (app version, notes, last size).
+async function getMeta(env, key, fallback = "") {
+  const row = await env.DB.prepare("SELECT v FROM z_meta WHERE k=?").bind(key).first().catch(() => null);
+  return row && row.v != null ? String(row.v) : fallback;
+}
+async function setMeta(env, key, value) {
+  await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+    .bind(key, String(value == null ? "" : value)).run();
+}
+// What an installed app compares itself with: newest version code, what changed and the
+// download size. The size is read from the APK host (HEAD + Content-Length), so nobody
+// has to type megabytes by hand. A new URL drops the stored size.
+async function appVersionInfo(env) {
+  const rows = (await env.DB.prepare(
+    "SELECT k,v FROM z_meta WHERE k IN ('apk_code','apk_name','apk_notes','apk_min','apk_size')"
+  ).all().catch(() => ({ results: [] }))).results || [];
+  const meta = Object.fromEntries(rows.map((r) => [r.k, r.v]));
+  const url = await getApkUrl(env);
+  let size = Number(meta.apk_size) || 0;
+  if (url && !size) {
+    const head = await fetch(url, { method: "HEAD" }).catch(() => null);
+    const len = head && head.ok ? Number(head.headers.get("content-length") || 0) : 0;
+    if (len > 0) { size = len; await setMeta(env, "apk_size", String(len)).catch(() => {}); }
+  }
+  return {
+    ok: true,
+    code: Number(meta.apk_code) || 0,
+    name: meta.apk_name || "",
+    notes: meta.apk_notes || "",
+    min: Number(meta.apk_min) || 0,
+    url,
+    size,
+    size_mb: size ? Math.round((size / 1048576) * 10) / 10 : 0,
+    web: await getMeta(env, "web_version", ""),
+  };
+}
 // Accumulated bet codes: stored in z_meta so the owner can update them without redeploying.
 const DEFAULT_BET_CODES = "1️⃣ 9315612   →   ريت 6x\n2️⃣ 9317157   →   ريت 14x\n3️⃣ 9313113   →   ريت 100x\n4️⃣ 9324625   →   ريت 165x";
 async function getBetCodes(env) {
@@ -1090,9 +1126,43 @@ async function adminRounds(env) {
   }
   return json({ ok: true, rounds: out });
 }
+// Admin search for a player to grant a subscription.
+// "_" and "%" are ordinary characters here: a name like Mo_hilal must find
+// Mo_hilal, not Mohilal. Spaces, underscores, dots and dashes are ignored on
+// both sides, so "mo hilal", "MoHilal" and "Mo_hilal" all hit the same player.
 async function adminPlayers(env, q) {
-  const like = "%" + String(q || "").replace(/[%_]/g, "") + "%";
-  const rows = (await env.DB.prepare("SELECT tg,name FROM z_players WHERE name LIKE ? OR tg LIKE ? ORDER BY created_at DESC LIMIT 20").bind(like, like).all()).results || [];
+  const raw = String(q || "").trim();
+  let rows = [];
+  if (!raw) {
+    rows = (await env.DB.prepare("SELECT tg,name,created_at FROM z_players ORDER BY created_at DESC LIMIT 30").all()).results || [];
+  } else {
+    const like = "%" + raw.replace(/[\\%_]/g, (m) => "\\" + m) + "%";
+    rows = (await env.DB.prepare(
+      "SELECT tg,name,created_at FROM z_players WHERE name LIKE ?1 ESCAPE '\\' OR tg LIKE ?1 ESCAPE '\\' ORDER BY created_at DESC LIMIT 30"
+    ).bind(like).all()).results || [];
+    const have = new Set(rows.map((r) => String(r.tg)));
+    const key = normName(raw);
+    if (key) {
+      const all = (await env.DB.prepare("SELECT tg,name,created_at FROM z_players ORDER BY created_at DESC LIMIT 3000").all()).results || [];
+      for (const p of all) {
+        if (have.has(String(p.tg))) continue;
+        if (!normName(p.name).includes(key) && !String(p.tg).includes(raw)) continue;
+        rows.push(p); have.add(String(p.tg));
+        if (rows.length >= 30) break;
+      }
+    }
+    // A phone number finds the account linked to it.
+    const digits = raw.replace(/\D/g, "");
+    if (digits.length >= 6 && rows.length < 30) {
+      const linked = (await env.DB.prepare(
+        "SELECT p.tg,p.name,p.created_at FROM z_contacts c JOIN z_players p ON p.tg=c.tg WHERE c.phone LIKE ? ORDER BY p.created_at DESC LIMIT 10"
+      ).bind("%" + digits + "%").all()).results || [];
+      for (const p of linked) {
+        if (have.has(String(p.tg))) continue;
+        rows.push(p); have.add(String(p.tg));
+      }
+    }
+  }
   const now_ = now();
   const out = [];
   for (const p of rows) {
@@ -1378,6 +1448,28 @@ async function handleTelegram(request, env) {
           await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم حفظ رابط APK.\n" + url });
         }
       }
+    } else if (text.startsWith("/setapp")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        // /setapp 134 | إصلاحات وإضافات  — رقم النسخة ثم شرح التغييرات
+        const args = text.replace(/^\/setapp\s*/i, "").trim();
+        const cut = args.indexOf("|");
+        const code = (cut === -1 ? args : args.slice(0, cut)).replace(/[^0-9]/g, "");
+        const notes = cut === -1 ? "" : args.slice(cut + 1).trim();
+        if (!code) {
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "❌ أرسل رقم النسخة بعد الأمر، مثال:\n/setapp 134 | أسرع وأخف" });
+        } else {
+          await setMeta(env, "apk_code", code);
+          if (notes) await setMeta(env, "apk_notes", notes);
+          const info = await appVersionInfo(env);
+          await tgCall(env, "sendMessage", {
+            chat_id: chat,
+            text: "✅ أحدث نسخة: " + code + (info.size_mb ? " — " + info.size_mb + " ميغا" : "") + "\n" +
+              (info.notes || "") + "\n" + (info.url ? info.url : "⚠️ ما في رابط APK — استخدم /setapk"),
+          });
+        }
+      }
     } else if (text.startsWith("/setcodes") || text.startsWith("/setbets")) {
       if (!adminIds(env).has(fromId)) {
         await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
@@ -1419,9 +1511,11 @@ async function handleTelegram(request, env) {
       if (!url) {
         await tgCall(env, "sendMessage", { chat_id: chat, text: "📱 رابط APK غير متوفر حالياً. تواصل مع الإدارة." });
       } else {
+        const info = await appVersionInfo(env);
+        const line = info.code ? "\nالنسخة " + info.code + (info.size_mb ? " — " + info.size_mb + " ميغا" : "") : "";
         await tgCall(env, "sendMessage", {
           chat_id: chat,
-          text: "📱 تحميل تطبيق ZINGO (APK):\n<code>" + url + "</code>\n\nاضغط على الرابط أعلاه لنسخه، أو على الزر للتحميل direct.",
+          text: "📱 تحميل تطبيق ZINGO (APK):" + line + "\n<code>" + url + "</code>\n\nيثبّت فوق النسخة القديمة — بدون حذف وبدون ما تخسر حسابك.",
           parse_mode: "HTML",
           reply_markup: { inline_keyboard: [[{ text: "⬇️ تحميل APK", url: url }]] },
         });
@@ -1523,6 +1617,18 @@ export default {
     if (request.method === "OPTIONS" && url.pathname.startsWith("/api/")) {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
+    // The live interface of the installed app. Every deploy of ./public/app reaches every
+    // phone without a new APK, so only a real native change needs a download.
+    if (url.pathname === "/app") return Response.redirect(url.origin + "/app/", 301);
+    if (url.pathname.startsWith("/app/")) {
+      const res = await env.ASSETS.fetch(request);
+      const h = new Headers(res.headers);
+      h.set("Access-Control-Allow-Origin", "*");
+      h.set("Cross-Origin-Resource-Policy", "cross-origin");
+      const fresh = url.pathname.endsWith("/") || /\.(html|json)$/.test(url.pathname);
+      h.set("Cache-Control", fresh ? "no-store" : "public, max-age=300");
+      return new Response(res.body, { status: res.status, headers: h });
+    }
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     if (url.pathname === "/api/health") {
       // bot ids (digits before ":") are public; they let you compare with the bot you open the app from
@@ -1569,6 +1675,8 @@ export default {
         if (request.method !== "POST") return fail("method", 405);
         return phoneLogin(env, await request.json().catch(() => ({})));
       }
+      // Public: an installed app asks this without a session to know if it needs an update.
+      if (url.pathname === "/api/app/version") return json(await appVersionInfo(env));
       const user = await authUser(request, env);
       if (!user || user.reason) return json({ ok: false, error: "unauthorized", reason: user && user.reason }, 401);
       const post = request.method === "POST";
@@ -1606,6 +1714,22 @@ export default {
         if (url.pathname === "/api/admin/players") return adminPlayers(env, q.get("q"));
         if (url.pathname === "/api/admin/lineup") return handleChallenge(request, env, user, url.pathname, q, body);
         if (url.pathname === "/api/admin/sync") return handleChallenge(request, env, user, url.pathname, q, body);
+        if (url.pathname === "/api/admin/appversion") {
+          if (request.method === "GET") return json(await appVersionInfo(env));
+          if (!post) return fail("method", 405);
+          if (body.code != null) await setMeta(env, "apk_code", String(Number(body.code) || 0));
+          if (body.name != null) await setMeta(env, "apk_name", String(body.name));
+          if (body.notes != null) await setMeta(env, "apk_notes", String(body.notes));
+          if (body.min != null) await setMeta(env, "apk_min", String(Number(body.min) || 0));
+          if (body.size != null) await setMeta(env, "apk_size", String(Number(body.size) || 0));
+          if (body.url != null) {
+            const u = String(body.url).trim();
+            if (u && !/^https?:\/\//i.test(u)) return fail("bad_url");
+            await setApkUrl(env, u);
+            await setMeta(env, "apk_size", "0"); // a new file has a new size
+          }
+          return json(await appVersionInfo(env));
+        }
         if (url.pathname === "/api/admin/apk") {
           if (request.method === "GET") { const u = await getApkUrl(env); return json({ ok: true, url: u }); }
           if (!post) return fail("method", 405);

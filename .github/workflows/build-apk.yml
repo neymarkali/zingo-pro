@@ -12,6 +12,8 @@ jobs:
   build-apk:
     name: Build debug APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: android-app
@@ -43,17 +45,33 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      # One version for everything: app-version.json. Bump it before a build, so
+      # the APK, the update banner and the release link always agree.
+      - name: Read app version
+        id: ver
+        run: |
+          echo "code=$(jq -r .code app-version.json)" >> "$GITHUB_OUTPUT"
+          echo "name=$(jq -r .name app-version.json)" >> "$GITHUB_OUTPUT"
+
+      # The installed app reads this to know its own version, so the update
+      # banner appears only when a newer APK really exists.
+      - name: Write app version (update check)
+        run: |
+          printf '/* Written by the build workflow. */\nwindow.ZINGO_BUILD = { code: %s, name: "%s" };\n' \
+            "${{ steps.ver.outputs.code }}" "${{ steps.ver.outputs.name }}" > www/assets/build.js
+          cat www/assets/build.js
+
       - name: Sync Capacitor (android)
         run: npx cap sync android
 
-      # Every build gets a higher versionCode, so the phone installs it as an
-      # update instead of refusing it (some OEM installers reject a same or
-      # lower versionCode).
-      - name: Bump versionCode for this build
+      # The phone installs it as an update over the old app when versionCode is
+      # higher (some OEM installers reject a same or lower versionCode).
+      - name: Set versionCode for this build
         run: |
-          VC=$((100 + ${{ github.run_number }}))
+          VC="${{ steps.ver.outputs.code }}"
+          VN="${{ steps.ver.outputs.name }}"
           sed -i -E "s/versionCode [0-9]+/versionCode $VC/" android/app/build.gradle
-          sed -i -E "s/versionName \"[0-9.]+\"/versionName \"1.6.${{ github.run_number }}\"/" android/app/build.gradle
+          sed -i -E "s/versionName \"[0-9.]+\"/versionName \"$VN\"/" android/app/build.gradle
           grep -E "versionCode|versionName" android/app/build.gradle
 
       - name: Make gradlew executable
@@ -82,3 +100,17 @@ jobs:
           path: android-app/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      # A public release gives a download link that needs no GitHub login, so
+      # every player can tap it from the update banner.
+      - name: Publish APK release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ steps.ver.outputs.code }}
+          name: ZINGO ${{ steps.ver.outputs.name }}
+          body: |
+            نسخة التطبيق ${{ steps.ver.outputs.name }} (كود ${{ steps.ver.outputs.code }}).
+            تنزيل مباشر:
+            https://github.com/neymarkali/zingo-pro/releases/download/apk-${{ steps.ver.outputs.code }}/app-debug.apk
+          files: android-app/android/app/build/outputs/apk/debug/app-debug.apk
+          make_latest: true

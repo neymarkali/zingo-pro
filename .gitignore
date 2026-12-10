@@ -1,5 +1,9 @@
 node_modules/
 .wrangler/
+artifacts/
+reels/
+video/
+*.zip
 __pycache__/
 *.sql
 .dev.vars

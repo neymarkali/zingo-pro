@@ -61,7 +61,7 @@ export function openAdminScreen({ toast }) {
   const gs = section("منح اشتراكات");
   const gc = card(gs);
   const gRow = h("div", "adm-row");
-  const gSearch = input("اسم اللاعب أو الآيدي");
+  const gSearch = input("اسم اللاعب أو الآيدي — مثال: Mo_hilal");
   const gFind = button("بحث");
   gRow.append(gSearch, gFind);
   const gOut = h("div", "adm-list");
@@ -76,7 +76,13 @@ export function openAdminScreen({ toast }) {
       const b = button(tier.toUpperCase() + " · 30 يوم");
       b.onclick = async () => {
         b.disabled = true;
-        try { await api.admin.grant({ tg: p.tg, tier, days: 30 }, pass); say("انمنح " + tier.toUpperCase() + " لـ " + p.name); }
+        try {
+          await api.admin.grant({ tg: p.tg, tier, days: 30 }, pass);
+          const next = new Set((p.subs || []).map((s) => s.tier)); next.add(tier);
+          p.subs = [...next].map((t) => ({ tier: t }));
+          subs.textContent = p.subs.map((s) => s.tier).join(" · ");
+          say("انمنح " + tier.toUpperCase() + " لـ " + p.name);
+        }
         catch (e) { fail(e); }
         finally { b.disabled = false; }
       };

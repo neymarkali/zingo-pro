@@ -551,6 +551,18 @@ const t2after = (await call("/api/me", { user: "2" })).titles;
 assert.equal(t2after.titles, t2before.titles, "three second places add no titles");
 assert.equal(t2after.podiums, t2before.podiums + 3, "but each second place adds one podium");
 
+// admin search: "_" is a character in the name, not a wildcard
+assert.equal((await call("/api/consent", { user: "9", body: { version: "2026-11-v1" } })).ok, true);
+assert.equal((await call("/api/profile", { user: "9", body: { name: "Mo_hilal" } })).ok, true);
+const sp = await call("/api/admin/players?q=Mo_hilal");
+assert.equal(sp.players.length, 1, "Mo_hilal is found by his exact name");
+assert.equal(sp.players[0].name, "Mo_hilal");
+assert.equal(sp.players[0].tg, "9");
+assert.equal((await call("/api/admin/players?q=mo%20hilal")).players.length, 1, "a space instead of the underscore still finds him");
+assert.equal((await call("/api/admin/players?q=HILAL")).players.length, 1, "search ignores case");
+assert.equal((await call("/api/admin/grant", { body: { tg: "9", tier: "pro", days: 30 } })).ok, true);
+assert.equal((await call("/api/admin/players?q=Mo_hilal")).players[0].subs[0].tier, "pro", "the grant shows on the found player");
+
 // not found / assets
 assert.equal((await call("/api/nope")).s, 404);
 assert.equal(await (await worker.fetch(new Request("https://x/"), env)).text(), "asset");

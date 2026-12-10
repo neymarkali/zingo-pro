@@ -1,8 +1,41 @@
 # ZINGO — تطبيق أندرويد مستقل
 
-تطبيق كامل مبني بـ Capacitor، واجهته محمّلة **داخل الحزمة** (لا يفتح رابط خارجي)، ويتصل بنفس
-الـ Cloudflare Worker وقاعدة D1 نفسها اللي يستخدمها الميني آب. لا يلمس البوت ولا الميني آب:
-كل كوده بهذا المجلد فقط.
+تطبيق كامل مبني بـ Capacitor، ويتصل بنفس الـ Cloudflare Worker وقاعدة D1 نفسها اللي
+يستخدمها الميني آب. لا يلمس البوت ولا الميني آب: كل كوده بهذا المجلد فقط.
+
+## التحديثات — بدون حذف وتنزيل
+
+- **الواجهة حيّة**: عند كل فتح، `assets/boot.js` يجيب آخر واجهة من
+  `https://<worker>/app/`. أي تعديل على الشاشات أو النصوص أو الأزرار بيوصل لكل
+  الأجهزة المثبّتة بعد نشر الـ Worker، بدون APK جديد.
+- **نسخة محلية احتياطية**: إذا ما في إنترنت أو النشر مكسور، بيشتغل الكود المحفوظ
+  داخل الحزمة (`www/`) — التطبيق ما يوقف.
+- **الحساب محفوظ**: الواجهة تبقى على نفس أصل التطبيق، فالتوكين والاسم ما بينمسحوا.
+- **تحديث APK فقط عند الضرورة** (صلاحية جديدة، إضافة أصلية): التطبيق يقارن
+  `window.ZINGO_BUILD.code` (من `assets/build.js`) مع `/api/app/version`؛ إذا في
+  أحدث بيطلع شريط فيه الحجم الحقيقي وزر تنزيل، والتنصيب بيمشي فوق القديم.
+
+نشر واجهة جديدة:
+```bash
+npm run app:publish        # ينسخ android-app/www → public/app + version.json
+npx wrangler deploy
+```
+وتسجيل نسخة APK جديدة (بعد رفع الملف):
+```
+/setapk <رابط APK>
+/setapp <رقم النسخة> | <شو تغيّر>
+```
+
+## نسخة التطبيق
+رقم النسخة الوحيد هو `android-app/app-version.json`:
+```json
+{ "code": 140, "name": "1.7.0" }
+```
+- الـworkflow ياخده ويكتبه بـ`www/assets/build.js` و`versionCode`/`versionName` في Gradle.
+  فما في رقمين مختلفين.
+- نفس الرقم لازم ينحفظ عند اللاعبين عبر `/setapp <code>`، والرابط عبر `/setapk`.
+- كل بناء بينشر Release على GitHub بوسم `apk-<code>` — رابط تنزيل عريض بدون تسجيل دخول:
+  `https://github.com/neymarkali/zingo-pro/releases/download/apk-<code>/app-debug.apk`
 
 ## ما يشاركه مع الميني آب
 | العنصر | المصدر |
@@ -27,7 +60,7 @@
 ## البنية
 ```
 android-app/
-  capacitor.config.json     إعداد Capacitor: webDir=www، بدون server.url (حزمة محلية)
+  capacitor.config.json     إعداد Capacitor: webDir=www، بدون server.url (الواجهة تُجلب من /app)
   package.json              @capacitor/core|cli|android + local-notifications
   www/
     index.html              الهيكل: هيدر، تبويبات، شيت التسجيل

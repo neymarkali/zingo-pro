@@ -1,5 +1,5 @@
 /* ZINGO standalone app — screens and state. No Telegram objects are touched here. */
-import { ApiError, adoptToken, adminPass, api, errorText, load, otherAccounts, phoneLogin, phoneStart, store, storedId, useAccount } from "./api.js";
+import { API_BASE, ApiError, adoptToken, adminPass, api, errorText, load, otherAccounts, phoneLogin, phoneStart, store, storedId, useAccount } from "./api.js";
 import { openAdminScreen } from "./admin.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -1235,3 +1235,51 @@ window.addEventListener("online", () => { net(true); refresh(true); });
 window.addEventListener("offline", () => net(false));
 
 boot();
+
+/* ---------- update check: only a real native change needs a download ----------
+   The screens and the texts arrive from the server on every launch. This banner
+   appears only when the APK itself must change (new permission, new plugin), and
+   it shows the real download size. The install goes over the old app, so no
+   uninstall and no lost account. */
+const BUILD_INFO = (typeof window !== "undefined" && window.ZINGO_BUILD) || { code: 0, name: "" };
+function showUpdateBar(v) {
+  try {
+    if (!v || !v.url || document.getElementById("upd")) return;
+    let skip = 0;
+    try { skip = Number(localStorage.getItem("zingo.skipUpdate") || 0); } catch (e) {}
+    if (skip >= Number(v.code)) return;
+    const mb = Number(v.size_mb) || (Number(v.size) ? Math.round(Number(v.size) / 1048576) : 0);
+    const size = mb ? mb + " ميغا" : "حجم صغير";
+    const bar = el("div", "upd");
+    bar.id = "upd";
+    const txt = el("div", "upd-t");
+    txt.append(el("strong", null, "في تحديث جديد للتطبيق"));
+    txt.append(el("span", null, size + (v.notes ? " — " + v.notes : "")));
+    const go = el("button", "btn primary", "نزّل");
+    go.onclick = () => {
+      try { window.open(v.url, "_system"); } catch (e) { location.href = v.url; }
+    };
+    const x = el("button", "upd-x", "✕");
+    x.setAttribute("aria-label", "إخفاء");
+    x.onclick = () => {
+      try { localStorage.setItem("zingo.skipUpdate", String(v.code)); } catch (e) {}
+      bar.remove();
+    };
+    bar.append(txt, go, x);
+    document.body.append(bar);
+  } catch (e) { /* a banner must never break the app */ }
+}
+async function checkUpdate() {
+  if (!BUILD_INFO.code) return; // website or Mini App: there is no APK to update
+  try {
+    const r = await fetch(API_BASE + "/api/app/version", { cache: "no-store" }).then((x) => x.json());
+    if (!r || !r.ok || !r.code) return;
+    if (Number(r.code) <= Number(BUILD_INFO.code)) return;
+    showUpdateBar(r);
+  } catch (e) { /* offline: tried again on the next launch */ }
+}
+setTimeout(checkUpdate, 2500);
+// the app can stay open for days: check again each time it comes back to the front
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) checkUpdate();
+});

@@ -1,0 +1,27 @@
+{
+  "name": "zingo",
+  "private": true,
+  "version": "1.0.0",
+  "description": "ZINGO COMPETITION — football prediction competitions as a Telegram Mini App, PWA and Android app (Cloudflare Worker + D1)",
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-sqlite test/api.test.mjs",
+    "android:init": "npm i @capacitor/core @capacitor/cli @capacitor/android && npx cap add android",
+    "android:sync": "npx cap sync android",
+    "android:open": "npx cap open android",
+    "android:build": "cd android && ./gradlew assembleRelease",
+    "check:ui": "node browserless_check.mjs",
+    "app:publish": "node scripts/sync-app.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/cli": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "ffmpeg-static": "^5.3.0",
+    "svix": "2.11.2"
+  },
+  "devDependencies": {
+    "puppeteer-core": "26.0.0",
+    "typescript": "^7.0.2"
+  }
+}
