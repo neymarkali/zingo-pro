@@ -35,8 +35,12 @@ export function openAdminScreen({ toast }) {
   lock.title = "إغلاق وقفل الإدارة";
   lock.onclick = () => { adminPass.set(""); root.remove(); toast("قفلت لوحة الإدارة."); };
 
-  const say = (msg) => toast(msg);
-  const fail = (e) => toast(errorText(e) || "صار خطأ.");
+  // A toast can be missed over the full-screen panel, so every answer also stays on screen.
+  const status = h("div", "adm-status");
+  status.hidden = true;
+  body.append(status);
+  const say = (msg) => { status.textContent = msg; status.hidden = false; toast(msg); };
+  const fail = (e) => say(errorText(e) || "صار خطأ.");
 
   const section = (name) => {
     const s = h("div", "adm-sec");
@@ -57,6 +61,53 @@ export function openAdminScreen({ toast }) {
   };
   const button = (label, primary) => h("button", "btn" + (primary ? " primary" : ""), label);
 
+  /* ---------- 0. prize claims ---------- */
+  const cs = section("طلبات الجوايز");
+  const cc = card(cs);
+  const cOut = h("div", "adm-list");
+  const cReload = button("تحديث الطلبات");
+  cc.append(cOut, cReload);
+  const when = (t) => {
+    if (!t) return "—";
+    const d = new Date(Number(t) * 1000), p = (n) => String(n).padStart(2, "0");
+    return p(d.getDate()) + "/" + p(d.getMonth() + 1) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  };
+  async function loadClaims() {
+    cOut.replaceChildren(h("div", "small muted", "عم نحمّل الطلبات…"));
+    try {
+      const r = await api.admin.claims(pass);
+      cOut.replaceChildren();
+      if (!r.claims.length) cOut.append(h("div", "small muted", "ما في طلبات جوايز بعد."));
+      for (const c of r.claims) {
+        const row = h("div", "adm-claim");
+        row.append(h("div", "adm-claim-t", (c.name || c.tg) + " — مركز " + c.rank + " · " + String(c.tier).toUpperCase()));
+        const walletName = c.wallet === "sham" ? "شام كاش" : c.wallet === "syriatel" ? "سيرياتل كاش" : "بلا محفظة";
+        row.append(h("div", "adm-claim-p", (c.title || "جولة") + "\n" + (c.prize || "") + "\nالمحفظة: " + walletName + (c.wallet_no ? " · " + c.wallet_no : "") + (c.holder ? "\nالاسم على المحفظة: " + c.holder : "") + "\n" + when(c.at) + (c.status === "done" ? " · تم التسليم" : "")));
+        if (c.wallet_no) {
+          const copy = button("انسخ الرقم");
+          copy.onclick = async () => {
+            try { await navigator.clipboard.writeText(String(c.wallet_no)); say("انسخ الرقم: " + c.wallet_no); }
+            catch (e) { say("رقم المحفظة: " + c.wallet_no); }
+          };
+          row.append(copy);
+        }
+        if (c.status !== "done") {
+          const b = button("تم التسليم", true);
+          b.onclick = async () => {
+            if (!confirm("تأكيد تسليم جائزة " + (c.name || c.tg) + "؟")) return;
+            b.disabled = true;
+            try { await api.admin.claimDone(c.id, pass); say("تم تسليم جائزة " + (c.name || c.tg)); loadClaims(); }
+            catch (e) { fail(e); b.disabled = false; }
+          };
+          row.append(b);
+        }
+        cOut.append(row);
+      }
+    } catch (e) { cOut.replaceChildren(); fail(e); }
+  }
+  cReload.onclick = loadClaims;
+  loadClaims();
+
   /* ---------- 1. subscriptions ---------- */
   const gs = section("منح اشتراكات");
   const gc = card(gs);
@@ -73,11 +124,11 @@ export function openAdminScreen({ toast }) {
     row.append(subs);
     const acts = h("div", "adm-row");
     ["pro", "vip"].forEach((tier) => {
-      const b = button(tier.toUpperCase() + " · 30 يوم");
+      const b = button(tier.toUpperCase() + " · ٧ أيام");
       b.onclick = async () => {
         b.disabled = true;
         try {
-          await api.admin.grant({ tg: p.tg, tier, days: 30 }, pass);
+          await api.admin.grant({ tg: p.tg, tier, days: 7 }, pass);
           const next = new Set((p.subs || []).map((s) => s.tier)); next.add(tier);
           p.subs = [...next].map((t) => ({ tier: t }));
           subs.textContent = p.subs.map((s) => s.tier).join(" · ");
@@ -108,6 +159,7 @@ export function openAdminScreen({ toast }) {
   TIERS.forEach((t) => tierSel.append(new Option(t.name, t.id)));
   const rTitle = input("عنوان الجولة", "text");
   const rLock = input("", "datetime-local");
+  rLock.title = "وقت إقفال التوقعات";
   const fromI = input("", "date"); fromI.value = today();
   const toI = input("", "date"); toI.value = plusDays(3);
   const fx = button("جلب المباريات");
@@ -115,11 +167,21 @@ export function openAdminScreen({ toast }) {
   const createBtn = button("أضف الجولة", true);
   createBtn.disabled = true;
   let picked = [];
+  // Each match closes 30 minutes before its own kickoff. This time only closes the
+  // total-goals guess, so it follows the earliest picked match until the owner edits it.
+  let lockAuto = true;
+  rLock.oninput = () => { lockAuto = false; };
+  const setAutoLock = () => {
+    if (!lockAuto || !picked.length) return;
+    const first = Math.min(...picked.map((m) => Number(m.kickoff)));
+    const d = new Date((first - 1800) * 1000), p = (n) => String(n).padStart(2, "0");
+    rLock.value = d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes());
+  };
   const fxRow = h("div", "adm-row");
   fxRow.append(fromI, toI, fx);
   const metaRow = h("div", "adm-row");
   metaRow.append(tierSel, rTitle, rLock);
-  rc.append(metaRow, fxRow, grid, createBtn);
+  rc.append(metaRow, h("div", "small muted", "النوع · عنوان الجولة · وقت إقفال توقع مجموع الأهداف (كل مباراة بتقفل لحالها قبل انطلاقها بنص ساعة)"), fxRow, grid, createBtn);
 
   fx.onclick = async () => {
     grid.replaceChildren(h("div", "small muted", "عم نجلب…"));
@@ -143,6 +205,7 @@ export function openAdminScreen({ toast }) {
           if (cb.checked) picked.push(m);
           else picked = picked.filter((x) => x !== m);
           createBtn.disabled = !picked.length;
+          setAutoLock();
         };
         const t = h("div", "adm-item-t", m.home + " — " + m.away);
         const d = h("div", "small muted", new Date(m.kickoff * 1000).toLocaleString("ar"));

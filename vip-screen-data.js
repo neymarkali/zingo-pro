@@ -9,7 +9,7 @@
   // Override from the page with: window.VIP_DATA_URL = "https://...";
   var SOURCE_URL =
     (typeof window !== "undefined" && window.VIP_DATA_URL) ||
-    "https://raw.githubusercontent.com/neymarkali/zingo-pro/main/vip-screen-data.json";
+    "https://raw.githubusercontent.com/neymarkali/zingo-pro/freebuff/61bfeed57b9eabde3022d6dc/vip-screen-data.json";
   var POLL_MS = 30000;
   var DASH = "—";
 

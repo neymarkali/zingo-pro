@@ -27,6 +27,14 @@ Key events go out through [Svix](https://docs.svix.com/quickstart) (`webhooks.js
 - Events: `pick.saved` (a pick was saved or changed — channel `player:<tg>`) and `round.settled` (a round was fully scored, with the round's points table — channel `round:<id>`, one message per round).
 - The Svix application and both event types are created on the first send. Add the receiving endpoints (and their subscriptions) for that application in the Svix dashboard — they get every event, signed, with retries.
 
+## The agent's email inbox (AgentMail)
+The agent gets its own mailbox through [AgentMail](https://docs.agentmail.to/quickstart) (`agentmail.js`): it creates one inbox, sends and replies through it, and answers replies that AgentMail posts to the signed webhook.
+- Set `AGENTMAIL_API_KEY` as a Worker secret (`wrangler secret put AGENTMAIL_API_KEY`); empty in `.env.example`. Without it the integration stays off and the API works as before.
+- The inbox is created on the first call and its address is kept in `z_meta` (`agentmail_inbox`), so every deploy sends from the same address.
+- `POST /api/agentmail/webhook` receives `message.received`. The body is verified with the Svix signature (`AGENTMAIL_WEBHOOK_SECRET`, starts with `whsec_`) before it is read, with no session needed. The agent answers each thread once, never its own mail, and deduplicates on `event_id`. Create the webhook (event `message.received`) for `https://<worker>/api/agentmail/webhook` in the AgentMail console, then set the secret.
+- Admin only: `GET /api/admin/agentmail` shows the inbox and the last reply, `POST /api/admin/agentmail` `{to, subject, text}` sends one email through that inbox. `/api/health` reports `agentmail: true|false`.
+- Send one test message with `npm run agentmail:check -- you@example.com` (the recipient is optional; without it the mail goes to the inbox itself).
+
 ## Visual check (Browserless)
 `browserless_check.mjs` opens the deployed Mini App in a [Browserless](https://docs.browserless.io/baas/quick-start) managed browser over CDP (`puppeteer-core` → `wss://production-sfo.browserless.io`) and writes `artifacts/browserless-check.png` at phone size, next to the existing `artifacts/app-*.png` captures. No local Chrome is downloaded or launched.
 - Token: copy `.env.example` to `.env.local` and fill `BROWSERLESS_TOKEN` (from the Browserless dashboard); `.env.local` is git-ignored and never committed. Empty in `.env.example`.

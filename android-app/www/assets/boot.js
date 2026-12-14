@@ -25,7 +25,7 @@
       if (!href) return;
       var n = document.createElement("link");
       n.rel = "stylesheet";
-      n.href = new URL(href, REMOTE).href;
+      n.href = new URL(href, REMOTE).href + "?v=" + encodeURIComponent(version);
       document.head.appendChild(n);
     });
     document.title = doc.title || "ZINGO";

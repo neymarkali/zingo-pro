@@ -618,7 +618,7 @@ function menuHTML(){
 function optBtn(m,key,val,label,sub,fx,ltr){
   const p=S.picks[m.id]||{},saved=S.saved[m.id],on=(p[key]===val);
   // combo is exclusive with the normal free options, in both directions
-  const comboLock=key==='combo'?!!(p.wdl||p.btts):!!p.combo;
+  const comboLock=key==='combo'?!!(p.wdl||p.btts):(['wdl','btts','dc'].includes(key)&&!!p.combo);
   const locked=(p.ex&&key!=='ex')||isMatchLocked(m)||comboLock;
   // once this option is chosen, show what share of players chose the same option
   const sk=(key==='ex')?null:m.sh&&m.sh[key];
@@ -638,7 +638,7 @@ function matchHTML(m,fx){
   const boostBtn=tier==='free'?'':`<button class="bst${boosted?' on':''}" data-a="boost" data-m="${m.id}" ${saved&&!boosted?'disabled':''}>⚡ تعزيز ×2</button>`;
   h+=mk('MATCH RESULT · W1 / D / W2',`<div class="opts o3">${optBtn(m,'wdl','1','W1 · '+H,wp[1],fx==='wdl1',1)}${optBtn(m,'wdl','X','D · DRAW',wp.X,fx==='wdlX',1)}${optBtn(m,'wdl','2','W2 · '+A,wp[2],fx==='wdl2',1)}</div>`,boostBtn);
   h+=mk('BOTH TEAMS TO SCORE',`<div class="opts o2">${optBtn(m,'btts','y','YES',POINTS.btts,fx==='bttsy',1)}${optBtn(m,'btts','n','NO',POINTS.btts,fx==='bttsn',1)}</div>`);
-  if(tier==='free'){
+  if(tier==='free'||tier==='pro'){
     const crow=(res,tag)=>`<div class="crow"><span class="cl">${tag} &amp; BTTS</span>${optBtn(m,'combo',res+'Y','YES',POINTS.combo,fx==='combo'+res+'Y',1)}${optBtn(m,'combo',res+'N','NO',POINTS.combo,fx==='combo'+res+'N',1)}</div>`;
     h+=mk('COMBO · +4 PTS',crow('1','W1')+crow('X','D')+crow('2','W2')+`<p class="sm mute" style="margin:6px 0 0">الكومبو بينحسب لحاله: النتيجة الصح + الفريقان يسجلان (أو ما يسجلان) = ٤ نقاط.</p>`);
   }
@@ -1283,7 +1283,7 @@ document.addEventListener('click',async e=>{
   else if(a==='adm'){S.tier='admin';AD.tab='new';render();scrollTo(0,0)}
   else if(a==='tab'){S.tab=v;if(v==='rank')await loadRank();if(v==='challenge'&&window.CHAL)await CHAL.enter();render();scrollTo(0,0);if(v==='rank')crownMaybe(S.tier)}
   else if(a==='sw'){if(v!==S.tier&&gate(v)){await enterWorld(v);crownMaybe(v)}}
-  else if(a==='pick'){const p=S.picks[mid]||(S.picks[mid]={}),k=b.dataset.k;if(k==='combo'&&p.combo!==v){delete p.wdl;delete p.btts;delete p.cor;delete p.car;delete p.dc}else if(k!=='combo'&&p.combo){delete p.combo}p[k]=p[k]===v?undefined:v;if(p[k]===undefined)delete p[k];const y=scrollY;render();scrollTo(0,y)}
+  else if(a==='pick'){const p=S.picks[mid]||(S.picks[mid]={}),k=b.dataset.k;if(k==='combo'&&p.combo!==v){delete p.wdl;delete p.btts;delete p.dc}else if(k!=='combo'&&p.combo){delete p.combo}p[k]=p[k]===v?undefined:v;if(p[k]===undefined)delete p[k];const y=scrollY;render();scrollTo(0,y)}
   else if(a==='mtog'){S.openM=S.openM===mid?null:mid;const y=scrollY;render();scrollTo(0,y)}
   else if(a==='boost'){S.boost=S.boost===mid?null:mid;if(S.boost)toast('تم تفعيل التعزيز لهذه المباراة (مرة واحدة بالجولة)');const y=scrollY;render();scrollTo(0,y)}
   else if(a==='ex'){const p=S.picks[mid]||(S.picks[mid]={});if(p.ex)delete p.ex;else{S.picks[mid]={ex:{h:1,a:1}}}const y=scrollY;render();scrollTo(0,y)}
@@ -1422,7 +1422,7 @@ function adminHTML(){
   }else{
     body=`<div class="card stack"><div class="h2">إعطاء اشتراك</div>${fld('q','ابحث باسم اللاعب أو رقمه',AD.q)}<button class="btn ghost" data-a="adfind">بحث</button></div>`+
       AD.players.map(p=>`<div class="card stack"><div class="row"><b class="grow">${esc(p.name)}</b><span class="sm mute" dir="ltr">${esc(p.tg)}</span></div><div class="sm mute">${p.subs.length?p.subs.map(s=>tierName[s.tier]+' حتى '+new Date(s.ends_at*1000).toLocaleDateString('en-GB')).join(' · '):'بدون اشتراك'}</div>
-      <div class="row"><button class="btn" data-a="adgrant" data-tg="${esc(p.tg)}" data-t="pro">برو 30 يوم</button><button class="btn" data-a="adgrant" data-tg="${esc(p.tg)}" data-t="vip">VIP 30 يوم</button></div></div>`).join('');
+      <div class="row"><button class="btn" data-a="adgrant" data-tg="${esc(p.tg)}" data-t="pro">برو ٧ أيام</button><button class="btn" data-a="adgrant" data-tg="${esc(p.tg)}" data-t="vip">VIP ٧ أيام</button></div></div>`).join('');
   }
   return `<div class="hd"><span class="logo">ZINGO</span><div class="row"><span class="pill">إدارة</span><button class="ibtn" data-a="menu" aria-label="القائمة">⌂</button></div></div>
    <div class="screen"><div class="stack"><div class="opts o3">${tabs}</div>${AD.msg?`<div class="card sm" style="color:var(--ok)">${esc(AD.msg)}</div>`:''}${body}</div></div>`;
@@ -1470,7 +1470,7 @@ async function adminEvent(a,b){
      else if(a==='adrdel'){const r=await API.call('/api/admin/round/delete',{round_id:+d.r});if(!r.ok)return toast('تعذّر الحذف: '+(r.error||''));await adLoadRounds()}
    else if(a==='adreset'){if(!confirm('تصفير كل النقاط والجولات؟ لا يمكن التراجع.'))return;const r=await API.call('/api/admin/reset',{});if(!r||!r.ok)return toast('تعذّر التصفير');AD.msg='تم التصفير';await adLoadRounds()}
   else if(a==='adfind')await adFind();
-  else if(a==='adgrant'){const r=await API.call('/api/admin/grant',{tg:d.tg,tier:d.t,days:30});if(!r.ok)return toast('تعذّر: '+(r.error||''));AD.msg='انعطى الاشتراك';await adFind()}
+  else if(a==='adgrant'){const r=await API.call('/api/admin/grant',{tg:d.tg,tier:d.t,days:7});if(!r.ok)return toast('تعذّر: '+(r.error||''));AD.msg='انعطى الاشتراك';await adFind()}
   render();
 }
 function adAddSelected(){const ch=AD.fx.list.filter(m=>AD.fx.sel[m.ext_id]);if(!ch.length)return 0;

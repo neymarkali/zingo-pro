@@ -22,6 +22,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Open the app when a ZINGO web link is tapped (Android App Links) -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="patient-frost-753bzingo-pro.leithhasan1999.workers.dev" android:pathPrefix="/app" />
+            </intent-filter>
+
+            <!-- Custom scheme: lets a web page hand off to the installed app -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="zingo" />
+            </intent-filter>
+
         </activity>
 
         <provider

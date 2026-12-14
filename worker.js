@@ -3,6 +3,7 @@
 import { CHALLENGE_SCHEMA, handleChallenge } from "./challenges.js";
 import { syncFixtures, diagnoseLineups } from "./highlightly.js";
 import { emitWebhook } from "./webhooks.js";
+import { agentmailEnabled, agentInbox, sendAgentMail, handleAgentmailWebhook } from "./agentmail.js";
 
 const POINTS = { wdl: 2, btts: 1, cor: 1, car: 1, ex: 5, combo: 4 };
 const TOTAL_POINTS = [3, 2, 1]; // exact, off by 1, off by 2
@@ -15,6 +16,8 @@ const MATCH_LOCK_SECONDS = 30 * 60;
 // A round is over about two hours after its last kickoff.
 const ROUND_END_AFTER = 2 * 3600;
 const NAME_COOLDOWN_DAYS = 30;
+// PRO and VIP are granted for a week, not a month.
+const SUB_DAYS = 7;
 const TIERS = ["free", "pro", "vip"];
 // ---------- ranking / classes (تصنيف و كلسي) ----------
 // Season id = ISO week (YYYY-Www). RP resets each season.
@@ -129,6 +132,19 @@ const SCHEMA = [
     frame TEXT, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS z_subs (
     tg TEXT NOT NULL, tier TEXT NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (tg, tier))`,
+  `CREATE TABLE IF NOT EXISTS z_notifs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, tg TEXT NOT NULL, kind TEXT NOT NULL,
+    title TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, read_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS z_notifs_tg ON z_notifs(tg, id DESC)`,
+  `CREATE TABLE IF NOT EXISTS z_claims (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, tg TEXT NOT NULL, tier TEXT NOT NULL,
+    round_id INTEGER NOT NULL, rank INTEGER NOT NULL, prize TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open', at INTEGER NOT NULL, done_at INTEGER,
+    wallet TEXT, wallet_no TEXT, holder TEXT)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS z_claims_u ON z_claims(tg, round_id)`,
+  `CREATE TABLE IF NOT EXISTS z_wheel (
+    tg TEXT PRIMARY KEY, spins INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0,
+    last_prize TEXT, last_won_at INTEGER, updated_at INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS z_awards (
     tg TEXT NOT NULL, frame TEXT NOT NULL, round_id INTEGER, PRIMARY KEY (tg, frame))`,
   `CREATE TABLE IF NOT EXISTS z_rounds (
@@ -165,6 +181,26 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS z_phone_auth (
     phone TEXT PRIMARY KEY, code_hash TEXT NOT NULL, tg TEXT, sent_at INTEGER NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0)`,
+  // social layer: reasons, leagues, duels, the double match, badges and notification settings
+  `CREATE TABLE IF NOT EXISTS z_reasons (
+    match_id INTEGER NOT NULL, tg TEXT NOT NULL, txt TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (match_id, tg))`,
+  `CREATE TABLE IF NOT EXISTS z_reason_votes (
+    match_id INTEGER NOT NULL, voter TEXT NOT NULL, reason_tg TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (match_id, voter))`,
+  `CREATE TABLE IF NOT EXISTS z_leagues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+    owner TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS z_league_members (
+    league_id INTEGER NOT NULL, tg TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (league_id, tg))`,
+  `CREATE TABLE IF NOT EXISTS z_duels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, round_id INTEGER NOT NULL, match_id INTEGER NOT NULL,
+    a TEXT NOT NULL, b TEXT NOT NULL, created_at INTEGER NOT NULL, parent INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS z_double (
+    round_id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL, announced_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS z_badges (tg TEXT NOT NULL, badge TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tg, badge))`,
+  `CREATE TABLE IF NOT EXISTS z_notif_prefs (tg TEXT PRIMARY KEY, prefs TEXT NOT NULL DEFAULT '{}')`,
+  `CREATE TABLE IF NOT EXISTS z_notif_once (tg TEXT NOT NULL, k TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tg, k))`,
   ...CHALLENGE_SCHEMA,
 ];
 
@@ -178,6 +214,8 @@ async function ensureSchema(env) {
   try { await env.DB.prepare("ALTER TABLE z_matches ADD COLUMN away_crest TEXT").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_picks ADD COLUMN combo TEXT").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_players ADD COLUMN lframe TEXT").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_players ADD COLUMN boost_credits INTEGER NOT NULL DEFAULT 0").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_rounds ADD COLUMN created_at INTEGER").run(); } catch (e) { /* column already exists */ }
   // friend challenge: real provider matches, photos and predicted lineups
   for (const sql of [
     "ALTER TABLE z_challenges ADD COLUMN src TEXT NOT NULL DEFAULT 'match'",
@@ -502,7 +540,7 @@ function scorePick(tier, m, p) {
     if (p.btts && (p.btts === "y") === (m.hg > 0 && m.ag > 0)) pts += POINTS.btts;
     // a combo is verdict + BTTS verdict: "1Y" home win with both scoring, "1N"
     // home win without both scoring, and so on for X and 2.
-    if (p.combo && !p.wdl && !p.btts && tier === "free" && p.combo[0] === res && (p.combo[1] === "Y") === (m.hg > 0 && m.ag > 0)) pts += POINTS.combo;
+    if (p.combo && !p.wdl && !p.btts && (tier === "free" || tier === "pro") && p.combo[0] === res && (p.combo[1] === "Y") === (m.hg > 0 && m.ag > 0)) pts += POINTS.combo;
     if (p.cor && m.corners != null && m.cor_line != null && (p.cor === "o") === (m.corners > m.cor_line)) pts += POINTS.cor;
     if (p.car && m.cards != null && m.car_line != null && (p.car === "o") === (m.cards > m.car_line)) pts += POINTS.car;
   }
@@ -646,7 +684,9 @@ async function me(env, user) {
   const rRow = await env.DB.prepare("SELECT rp FROM z_ranks WHERE tg=? AND season=?").bind(user.id, seasonId()).first();
   const rank = rankForRp(rRow ? Number(rRow.rp) : 0);
   const contact = await env.DB.prepare("SELECT phone FROM z_contacts WHERE tg=?").bind(user.id).first();
-  return json({ ok: true, contact: { phone: (contact && contact.phone) || null, telegram: /^[0-9]{3,20}$/.test(user.id) }, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, lframe: levelFrameFor(lvl.level, p.lframe).id, level_frames: LEVEL_FRAMES.filter((f) => f.from <= lvl.level).map((f) => f.id) }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
+  const badges = await badgesOf(env, user.id);
+  const streak = await streakOf(env, user.id);
+  return json({ ok: true, badges, streak, contact: { phone: (contact && contact.phone) || null, telegram: /^[0-9]{3,20}$/.test(user.id) }, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, lframe: levelFrameFor(lvl.level, p.lframe).id, level_frames: LEVEL_FRAMES.filter((f) => f.from <= lvl.level).map((f) => f.id) }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
 }
 
 async function saveProfile(env, user, body) {
@@ -713,6 +753,86 @@ async function unregisterPush(env, user, body) {
   return json({ ok: true });
 }
 
+// ---------- telling the phone while the app is closed ----------
+// addNotif only writes a row that the app reads when it opens. These two channels send
+// the same line out: a Telegram message for a Telegram account, and an FCM push for the
+// installed Android app. Only personal events are sent out. A finished round notifies
+// many players at once, so it stays on the bell inside the app.
+const PUSH_KINDS = new Set(["duel", "claim", "sub", "wheel", "league", "double", "lock"]);
+const PUSH_SCREEN = { duel: "matches", double: "matches", lock: "matches", claim: "me", sub: "me", wheel: "me", league: "me" };
+const b64u = (bytes) => {
+  let s = "";
+  for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+const pemBytes = (pem) => {
+  const raw = atob(String(pem).replace(/-----[^-]+-----/g, "").replace(/\s+/g, ""));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+};
+let fcmAuth = { token: "", until: 0, project: "" };
+// FCM_SA_JSON is the service account JSON from Firebase (Project settings → Service accounts).
+async function fcmAccess(env) {
+  const raw = String(env.FCM_SA_JSON || "").trim();
+  if (!raw) return null;
+  if (fcmAuth.token && fcmAuth.until > now()) return fcmAuth;
+  try {
+    const sa = JSON.parse(raw);
+    const key = await crypto.subtle.importKey("pkcs8", pemBytes(sa.private_key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    const iat = now();
+    const head = b64u(new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+    const claim = b64u(new TextEncoder().encode(JSON.stringify({
+      iss: sa.client_email, scope: "https://www.googleapis.com/auth/firebase.messaging",
+      aud: "https://oauth2.googleapis.com/token", iat, exp: iat + 3500,
+    })));
+    const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(head + "." + claim));
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: head + "." + claim + "." + b64u(sig) }),
+    });
+    const j = await r.json().catch(() => null);
+    if (!j || !j.access_token) return null;
+    fcmAuth = { token: j.access_token, until: now() + Math.max(120, Number(j.expires_in) || 3000) - 120, project: sa.project_id };
+    return fcmAuth;
+  } catch (e) { return null; }
+}
+async function fcmPush(env, tg, title, body, screen) {
+  if (!env.FCM_SA_JSON) return;
+  const rows = await env.DB.prepare("SELECT token FROM z_push_tokens WHERE tg=?").bind(String(tg)).all().catch(() => null);
+  const tokens = ((rows && rows.results) || []).map((x) => x.token).filter(Boolean).slice(0, 6);
+  if (!tokens.length) return;
+  const auth = await fcmAccess(env);
+  if (!auth || !auth.project) return;
+  const url = "https://fcm.googleapis.com/v1/projects/" + auth.project + "/messages:send";
+  const dead = [];
+  for (const token of tokens) {
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { authorization: "Bearer " + auth.token, "content-type": "application/json" },
+      body: JSON.stringify({ message: { token, notification: { title, body }, data: { screen }, android: { priority: "high" } } }),
+    }).catch(() => null);
+    if (!r) continue;
+    if (r.ok) continue;
+    if (r.status === 401) fcmAuth = { token: "", until: 0, project: "" };
+    const j = await r.json().catch(() => null);
+    const code = j && j.error && j.error.status;
+    if (r.status === 404 || code === "NOT_FOUND" || code === "INVALID_ARGUMENT") dead.push(token);
+  }
+  if (dead.length) {
+    await env.DB.prepare("DELETE FROM z_push_tokens WHERE token IN (" + dead.map(() => "?").join(",") + ")").bind(...dead).run().catch(() => {});
+  }
+}
+async function pushOut(env, tg, kind, title, body) {
+  if (!PUSH_KINDS.has(kind)) return;
+  const screen = PUSH_SCREEN[kind] || "me";
+  const id = String(tg);
+  const jobs = [fcmPush(env, id, title, body, screen).catch(() => {})];
+  // The bot can only message a chat that started it. A failed send is ignored.
+  if (env.TG_PUSH !== "0" && /^\d{3,}$/.test(id)) jobs.push(tgSendTo(env, id, "🔔 " + title + "\n" + body).catch(() => {}));
+  await Promise.all(jobs);
+}
+
 // One clock for the whole round: it closes 30 minutes before the earliest kickoff.
 function roundLockAt(round, matches) {
   const kick = (matches || []).map((m) => Number(m.kickoff)).filter((k) => Number.isFinite(k));
@@ -752,19 +872,39 @@ async function getRound(env, user, tier, roundId) {
     const n = rows.length || 0;
     const count = (k) => rows.reduce((o, x) => { if (x[k] != null && x[k] !== false) o[x[k]] = (o[x[k]] || 0) + 1; return o; }, {});
     const pct = (k) => { const c = count(k); return Object.fromEntries(Object.entries(c).map(([v, x]) => [v, Math.round((x * 100) / n)])); };
-    return { n, wdl: pct("wdl"), btts: pct("btts"), cor: pct("cor"), car: pct("car"), combo: pct("combo") };
+    // pct is the short board the app draws; the per-option maps stay for older clients
+    return { n, pct: pct("wdl"), wdl: pct("wdl"), btts: pct("btts"), cor: pct("cor"), car: pct("car"), combo: pct("combo") };
   };
+  const dbl = await doubleOf(env, r.id);
+  // the double match is announced to everyone who plays this round, once
+  const hadPicks = picks.length > 0;
+  if (dbl && !settled && hadPicks) {
+    const dm = ms.find((m) => Number(m.id) === Number(dbl.match_id));
+    if (dm) await notifOnce(env, user.id, "dbl:" + r.id, "double", "مباراة مضاعفة ⚡", dm.home + " - " + dm.away + " — نقاط هالمباراة ×2");
+  }
+  // one hour before the lock, a reminder for whoever did not fill the round yet
+  const left = Number(roundLock) - now();
+  if (!settled && left > 0 && left <= 3600 && hadPicks) {
+    await notifOnce(env, user.id, "lock:" + r.id, "lock", "بعد ساعة يقفل التوقع", r.title + " — كمّل توقعاتك ⚽");
+  }
   return json({
     ok: true,
     round: { id: r.id, tier: r.tier, title: r.title, lock_at: roundLock, ends_at: endsAt, status: r.status, locked: now() >= roundLock, total_goals: settled ? r.total_goals : null },
-    matches: await Promise.all(ms.map(async (m) => ({
-      id: m.id, home: m.home, away: m.away, home_crest: m.home_crest || null, away_crest: m.away_crest || null, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
-      closes_at: Number(m.kickoff) - MATCH_LOCK_SECONDS, locked: settled || now() >= Number(m.kickoff) - MATCH_LOCK_SECONDS,
-      share: await shareOf(m.id),
-      points: tier === "vip" && m.ph ? dynPoints(m) : null,
-      result: m.hg != null && m.ag != null ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards, scored: !!m.scored } : null,
-      pick: byMatch[m.id] ? pickOut(byMatch[m.id]) : null,
-    }))),
+    double: dbl ? { match_id: dbl.match_id, announced_at: dbl.announced_at } : null,
+    matches: await Promise.all(ms.map(async (m) => {
+      const closed = settled || matchLocked(m);
+      return {
+        id: m.id, home: m.home, away: m.away, home_crest: m.home_crest || null, away_crest: m.away_crest || null, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
+        closes_at: Number(m.kickoff) - MATCH_LOCK_SECONDS, locked: settled || now() >= Number(m.kickoff) - MATCH_LOCK_SECONDS,
+        double: !!dbl && Number(dbl.match_id) === Number(m.id),
+        // the crowd is shown only after your own pick is saved, and frozen once the match closes
+        share: closed || byMatch[m.id] ? await shareOf(m.id) : null,
+        top_reason: closed ? await topReason(env, m.id) : null,
+        points: tier === "vip" && m.ph ? dynPoints(m) : null,
+        result: m.hg != null && m.ag != null ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards, scored: !!m.scored } : null,
+        pick: byMatch[m.id] ? pickOut(byMatch[m.id]) : null,
+      };
+    })),
     total: tot || null,
     boost_used: picks.some((p) => p.boost),
   });
@@ -795,18 +935,24 @@ async function predict(env, user, b, ctx) {
     wdl = btts = cor = car = dc = combo = null; // exact score locks the other options for this match only
   }
   if ((cor || car) && m.tier === "free") return fail("pro_only", 403);
-  if (combo && m.tier !== "free") return fail("pro_only", 403);
+  // The combo is a FREE and PRO option. Corners and cards are separate add-ons
+  // for PRO, so a combo never clears them.
+  if (combo && m.tier === "vip") return fail("vip_only", 403);
   if (dc && m.tier !== "vip") return fail("vip_only", 403);
-  // Combo is exclusive: choosing it drops the normal free options, and choosing
-  // a normal option drops the combo. This also cleans picks saved before the rule.
-  if (combo) { wdl = btts = cor = car = dc = null; }
+  // Combo is exclusive with the normal result options: choosing it drops them,
+  // and choosing a normal option drops the combo. This also cleans old picks.
+  if (combo) { wdl = btts = dc = null; }
   else if (wdl || btts) { combo = null; }
   const boost = b.boost ? 1 : 0;
   if (boost && m.tier === "free") return fail("pro_only", 403);
   if (!(wdl || btts || cor || car || dc || combo || exh != null)) return fail("empty_pick");
   if (boost) {
     const used = await env.DB.prepare("SELECT 1 x FROM z_picks WHERE tg=? AND round_id=? AND boost=1 AND match_id<>?").bind(user.id, m.round_id, m.id).first();
-    if (used) return fail("boost_used", 409);
+    if (used) {
+      const pc = await env.DB.prepare("SELECT boost_credits FROM z_players WHERE tg=?").bind(user.id).first();
+      if (!pc || (Number(pc.boost_credits) || 0) < 1) return fail("boost_used", 409);
+      await env.DB.prepare("UPDATE z_players SET boost_credits = boost_credits - 1 WHERE tg=?").bind(user.id).run();
+    }
   }
   // Was there already a pick for this match? Only the first save earns the save XP.
   const existed = await env.DB.prepare("SELECT 1 x FROM z_picks WHERE tg=? AND match_id=?").bind(user.id, m.id).first();
@@ -857,12 +1003,95 @@ async function publicPlayer(env, key) {
   return json({ ok: true, name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, level: level.level, xp: level.xp, achievements, frames: allFrames, titles });
 }
 
+// What the top three win at the end of the week, shown under the ranking.
+// FREE pays fixed prizes. PRO pays a share of the round pool (250 SYP from each player),
+// so the numbers move with the number of participants.
+// Where the money can go. The claim carries the number, the owner sends by hand.
+const WALLETS = { syriatel: "سيرياتل كاش", sham: "شام كاش" };
+// The double match is announced 6 hours before the round locks, and it is the
+// first match of the round by kickoff. Points only, never money.
+const DOUBLE_LEAD = 6 * 3600;
+const NOTIF_KINDS = ["round", "sub", "wheel", "claim", "lock", "double", "overtake", "duel", "league"];
+const FREE_PRIZES = ["🥇 اشتراك VIP إضافي + ٢٥٠ ليرة سورية", "🥈 ٢٥٠ ليرة سورية", "🥉 اشتراك PRO مجاناً"];
+function prizeLines(tier, prizes, players) {
+  const money = (p) => (players && Number.isFinite(Number(p)) ? Math.round(Number(p)) : 0);
+  const withMoney = (label, p) => (players ? label + " · " + money(p) + " ليرة سورية" : label);
+  if (tier === "pro") {
+    return [
+      withMoney("🥇 ٤٠٪ من الجمع", prizes[0]) + " + VIP أسبوع",
+      withMoney("🥈 ٢٥٪ من الجمع", prizes[1]),
+      withMoney("🥉 ١٥٪ من الجمع", prizes[2]),
+    ];
+  }
+  if (tier === "vip") return ["جوايز الدياموند بتتحدد قريباً"];
+  return FREE_PRIZES;
+}
+
+// ---------- prize claims (طالب بجائزتي) ----------
+// Only the top three of a settled round can ask for the prize. One claim per player per round.
+async function roundTop3(env, roundId) {
+  const q = await env.DB.prepare(
+    `SELECT p.tg, p.name FROM z_players p
+     WHERE p.tg IN (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)
+     ORDER BY COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=p.tg AND round_id=?1),0) + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=?1),0) DESC, p.name
+     LIMIT 3`
+  ).bind(roundId).all();
+  return (q.results || []).map((x, i) => ({ rank: i + 1, tg: x.tg, name: x.name }));
+}
+async function roundPrizeLines(env, r) {
+  const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
+  const players = cnt ? Number(cnt.n) : 0;
+  const prizes = PRIZE_SPLIT.map((p) => Math.round(players * ENTRY_FEE * p));
+  return prizeLines(r.tier, prizes, players);
+}
+async function claimRequest(env, user, b) {
+  const id = Number(b && b.round_id) || 0;
+  const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=?").bind(id).first();
+  if (!r) return fail("round_not_found", 404);
+  if (r.status !== "settled") return fail("round_open", 403);
+  const top = await roundTop3(env, r.id);
+  const mine = top.find((x) => String(x.tg) === String(user.id));
+  if (!mine) return fail("not_top3", 403);
+  const old = await env.DB.prepare("SELECT * FROM z_claims WHERE tg=? AND round_id=?").bind(user.id, r.id).first();
+  if (old) return json({ ok: true, already: true, claim: old });
+  // the money needs a destination: wallet, number and the name on it
+  const wallet = String((b && b.wallet) || "").trim();
+  if (!WALLETS[wallet]) return fail("bad_wallet");
+  const walletNo = String((b && b.wallet_no) || "").replace(/[^0-9]/g, "");
+  if (walletNo.length < 6 || walletNo.length > 15) return fail("bad_wallet_no");
+  const holder = String((b && b.holder) || "").trim().slice(0, 40);
+  if (holder.length < 2) return fail("bad_holder");
+  const lines = await roundPrizeLines(env, r);
+  const prize = lines[mine.rank - 1] || "جائزة";
+  const ins = await env.DB.prepare("INSERT INTO z_claims (tg,tier,round_id,rank,prize,status,at,wallet,wallet_no,holder) VALUES (?,?,?,?,?,'open',?,?,?,?)").bind(user.id, r.tier, r.id, mine.rank, prize, now(), wallet, walletNo, holder).run();
+  await addNotif(env, user.id, "claim", "وصل طلب جائزتك", "المركز " + mine.rank + " · " + prize + " على " + WALLETS[wallet] + ". بنبعتلك قريباً.");
+  return json({ ok: true, id: ins.meta ? ins.meta.last_row_id : null, claim: { round_id: r.id, rank: mine.rank, prize, status: "open", at: now(), wallet, wallet_no: walletNo, holder } });
+}
+async function claimsMine(env, user) {
+  const rows = (await env.DB.prepare("SELECT c.id,c.round_id,c.tier,c.rank,c.prize,c.status,c.at,c.done_at,c.wallet,c.wallet_no,c.holder,r.title FROM z_claims c LEFT JOIN z_rounds r ON r.id=c.round_id WHERE c.tg=? ORDER BY c.id DESC LIMIT 20").bind(user.id).all()).results || [];
+  return json({ ok: true, claims: rows });
+}
+async function adminClaims(env) {
+  const rows = (await env.DB.prepare("SELECT c.*, r.title, p.name FROM z_claims c LEFT JOIN z_rounds r ON r.id=c.round_id LEFT JOIN z_players p ON p.tg=c.tg ORDER BY (c.status='open') DESC, c.id DESC LIMIT 60").all()).results || [];
+  return json({ ok: true, claims: rows });
+}
+async function adminClaimDone(env, b) {
+  const id = Number(b && b.id) || 0;
+  const c = await env.DB.prepare("SELECT * FROM z_claims WHERE id=?").bind(id).first();
+  if (!c) return fail("not_found", 404);
+  if (c.status !== "done") {
+    await env.DB.prepare("UPDATE z_claims SET status='done', done_at=? WHERE id=?").bind(now(), id).run();
+    await addNotif(env, c.tg, "claim", "تم تسليم جائزتك 🎉", c.prize + " — مبروك!");
+  }
+  return json({ ok: true, id });
+}
+
 async function ranking(env, user, tier, roundId) {
   if (!TIERS.includes(tier)) return fail("bad_tier");
   const r = roundId
     ? await env.DB.prepare("SELECT * FROM z_rounds WHERE id=? AND tier=?").bind(roundId, tier).first()
     : await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? ORDER BY id DESC LIMIT 1").bind(tier).first();
-  if (!r) return json({ ok: true, round_id: null, players: 0, entry_fee: ENTRY_FEE, pool: 0, prizes: PRIZE_SPLIT.map(() => 0), rows: [] });
+  if (!r) return json({ ok: true, round_id: null, players: 0, entry_fee: ENTRY_FEE, pool: 0, prizes: PRIZE_SPLIT.map(() => 0), prize_lines: prizeLines(tier, PRIZE_SPLIT.map(() => 0), 0), rows: [] });
   const q = await env.DB.prepare(
     `SELECT p.tg, p.name, p.name_key, p.emblem, p.frame, p.lframe,
        COALESCE((SELECT xp FROM z_xp WHERE tg=p.tg),0) AS xp,
@@ -872,15 +1101,30 @@ async function ranking(env, user, tier, roundId) {
      ORDER BY pts DESC, p.name LIMIT 100`
   ).bind(r.id).all();
   const admins = adminIds(env);
-  const tstats = await titleStatsMany(env, (q.results || []).map((x) => x.tg));
-  const rows = (q.results || []).map((x, i) => ({ rank: i + 1, key: x.name_key, name: x.name, emblem: x.emblem, frame: x.frame || (titleFrameOn(tstats.get(String(x.tg))) ? TITLE_FRAME : null), lframe: x.lframe || null, points: x.pts, me: x.tg === user.id, level: levelOf(x.xp, admins.has(x.tg)).level }));
+  // the owner tests rounds and plays along, but is never a player: he is not ranked
+  // and he never adds to the number of participants or the prize pool.
+  const real = (q.results || []).filter((x) => !admins.has(String(x.tg)));
+  // Paid tiers: a player is ranked while his subscription runs. When it has less than
+  // a day left he wears «مؤقت» with the time left, and when it ends he leaves the ranking.
+  const subs = new Map();
+  if (tier !== "free" && real.length) {
+    const tgs = real.slice(0, 90).map((x) => String(x.tg));
+    const ph = tgs.map(() => "?").join(",");
+    const sr = (await env.DB.prepare("SELECT tg, MAX(ends_at) AS ends_at FROM z_subs WHERE tg IN (" + ph + ") GROUP BY tg").bind(...tgs).all()).results || [];
+    for (const s of sr) subs.set(String(s.tg), Number(s.ends_at));
+  }
+  const t0 = now();
+  const ranked = tier === "free" ? real : real.filter((x) => (subs.get(String(x.tg)) || 0) > t0);
+  const tstats = await titleStatsMany(env, ranked.map((x) => x.tg));
+  const rows = ranked.map((x, i) => ({ rank: i + 1, key: x.name_key, name: x.name, emblem: x.emblem, frame: x.frame || (titleFrameOn(tstats.get(String(x.tg))) ? TITLE_FRAME : null),     lframe: x.lframe || null, points: x.pts, me: x.tg === user.id, level: levelOf(x.xp, admins.has(x.tg)).level,
+    temp: tier === "free" ? null : ((subs.get(String(x.tg)) || t0) - t0 < 86400 ? Math.max(0, (subs.get(String(x.tg)) || t0) - t0) : null) }));
   // prize pool follows the real number of participants in this round: 250 SYP each,
   // 40% / 25% / 15% to the top three, the remaining 20% stays with the competition.
-  const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
-  const players = cnt ? Number(cnt.n) : 0;
+  const part = (await env.DB.prepare("SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1").bind(r.id).all()).results || [];
+  const players = tier === "free" ? part.filter((x) => !admins.has(String(x.tg))).length : ranked.length;
   const pool = players * ENTRY_FEE;
   const prizes = PRIZE_SPLIT.map((p) => Math.round(pool * p));
-  return json({ ok: true, round_id: r.id, status: r.status, players, entry_fee: ENTRY_FEE, pool, prizes, rows });
+  return json({ ok: true, round_id: r.id, status: r.status, players, entry_fee: ENTRY_FEE, pool, prizes, prize_lines: prizeLines(tier, prizes, players), rows });
 }
 
 // ---------- hall of champions ----------
@@ -901,13 +1145,15 @@ async function champions(env, user, limit, tier) {
        FROM z_players pl
        WHERE pl.tg IN (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)
        ORDER BY pts DESC, pl.name LIMIT 3`
-    ).bind(r.id).all()).results || []).map((x, i) => ({
+    ).bind(r.id).all()).results || [])
+      .filter((x) => !admins.has(String(x.tg))) // the owner is never a champion
+      .map((x, i) => ({
       rank: i + 1, name: x.name || "لاعب", key: x.name_key || null, emblem: x.emblem, frame: x.frame || null,
       lframe: x.lframe || null, level: levelOf(x.xp, admins.has(x.tg)).level, points: Number(x.pts) || 0, me: x.tg === user.id,
     }));
     if (!top.length) continue;
-    const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
-    const players = c ? Number(c.n) : 0;
+    const c = (await env.DB.prepare("SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1").bind(r.id).all()).results || [];
+    const players = c.filter((x) => !admins.has(String(x.tg))).length;
     const pool = players * ENTRY_FEE;
     rounds.push({ id: r.id, tier: r.tier, title: r.title, total_goals: r.total_goals, players, pool, prizes: PRIZE_SPLIT.map((p) => Math.round(pool * p)), top });
   }
@@ -935,9 +1181,11 @@ async function titleStatsMany(env, tgs) {
      LEFT JOIN z_players pl ON pl.tg=p.tg
      ORDER BY p.round_id, pts DESC, pname`
   ).all()).results || [];
+  const admins = adminIds(env);
   let rid = null, pos = 0;
   for (const x of rows) {
     if (x.rid !== rid) { rid = x.rid; pos = 0; }
+    if (admins.has(String(x.tg))) continue; // the owner is not ranked, so he takes no place
     pos++;
     const s = out.get(String(x.tg));
     if (!s) continue; // only players that took part in this round are ranked here
@@ -971,7 +1219,7 @@ async function rankLeaderboard(env, user, limit) {
   const admins = adminIds(env);
   const xpRows = await env.DB.prepare("SELECT tg,xp FROM z_xp").all();
   const xpMap = Object.fromEntries((xpRows.results || []).map((x) => [x.tg, x.xp]));
-  const out = rows.map((x, i) => ({
+  const out = rows.filter((x) => !admins.has(String(x.tg))).map((x, i) => ({
     rank: i + 1, key: x.name ? x.name : x.tg, name: x.name || "لاعب", emblem: x.emblem, frame: x.frame, lframe: x.lframe || null,
     rp: Number(x.rp), tier: rankForRp(Number(x.rp)).name, me: x.tg === user.id,
     level: levelOf(xpMap[x.tg] || 0, admins.has(x.tg)).level,
@@ -982,7 +1230,7 @@ async function rankLeaderboard(env, user, limit) {
 // ---------- admin ----------
 async function adminRound(env, b) {
   if (!TIERS.includes(b.tier) || !Array.isArray(b.matches) || !b.matches.length || !b.lock_at) return fail("bad_round");
-  const rr = await env.DB.prepare("INSERT INTO z_rounds (tier,title,lock_at) VALUES (?,?,?)").bind(b.tier, String(b.title || "جولة"), Number(b.lock_at)).run();
+  const rr = await env.DB.prepare("INSERT INTO z_rounds (tier,title,lock_at,created_at) VALUES (?,?,?,?)").bind(b.tier, String(b.title || "جولة"), Number(b.lock_at), now()).run();
   const id = rr.meta.last_row_id;
   const rnd = (a) => a.sort(() => Math.random() - 0.5); // matches are shown in random order
   const stmts = rnd([...b.matches]).map((m) => {
@@ -1004,8 +1252,10 @@ async function scoreMatch(env, tier, m) {
   if (m.hg == null || m.ag == null) return { picks: 0, first: false };
   const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE match_id=?").bind(m.id).all()).results || [];
   const first = !m.scored;
+  const dbl = await doubleOf(env, m.round_id);
+  const mult = dbl && Number(dbl.match_id) === Number(m.id) ? 2 : 1;
   const ups = picks.map((p) => env.DB.prepare("UPDATE z_picks SET points=? WHERE tg=? AND match_id=?")
-    .bind(scorePick(tier, m, p), p.tg, m.id));
+    .bind(scorePick(tier, m, p) * mult, p.tg, m.id));
   if (ups.length) await env.DB.batch(ups);
   if (first) {
     for (const p of picks) {
@@ -1099,6 +1349,60 @@ async function finalizeRound(env, r, ctx) {
     for (const tg of tgs) await addRp(env, tg, 5);
     if (board.length) { await addRp(env, String(board[0].tg), 30); if (board[1]) await addRp(env, String(board[1].tg), 20); if (board[2]) await addRp(env, String(board[2].tg), 10); }
   } catch (e) { /* rank is best-effort */ }
+  // the bell: one alert per player of this round, with their points
+  const top = board.length ? String(board[0].tg) : "";
+  for (const tg of tgs) {
+    const mine = board.find((x) => String(x.tg) === String(tg));
+    await addNotif(env, tg, "round", "خلصت " + r.title, "نقاطك " + (mine ? Number(mine.points) || 0 : 0) + (String(tg) === top ? " · مركزك الأول 🏆" : ""));
+  }
+  // the crowd blamed the analysts: the most voted reason of the round earns a badge
+  try {
+    const best = await env.DB.prepare(
+      `SELECT r.tg, COUNT(v.voter) AS votes FROM z_reasons r
+         JOIN z_matches m ON m.id=r.match_id
+         LEFT JOIN z_reason_votes v ON v.match_id=r.match_id AND v.reason_tg=r.tg
+        WHERE m.round_id=? GROUP BY r.match_id, r.tg ORDER BY votes DESC LIMIT 1`
+    ).bind(r.id).first();
+    if (best && Number(best.votes) > 0) {
+      await env.DB.prepare("INSERT OR IGNORE INTO z_badges (tg,badge,at) VALUES (?,?,?)").bind(String(best.tg), "analyst", now()).run();
+      await addNotif(env, best.tg, "round", "صار عندك شارة المحلل 🎙", "أعلى سبب تصويتاً بجولة " + r.title);
+    }
+  } catch (e) { /* badge is best-effort */ }
+  // who overtook whom, so the bell can say it: same players, higher place than last round
+  try {
+    const prev = await env.DB.prepare("SELECT id,title FROM z_rounds WHERE status='settled' AND id<? ORDER BY id DESC LIMIT 1").bind(r.id).first();
+    if (prev) {
+      const prevRows = (await env.DB.prepare(
+        `SELECT p.tg, COALESCE(SUM(points),0) + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=?1),0) AS pts
+           FROM z_picks p WHERE p.round_id=?1 GROUP BY p.tg ORDER BY pts DESC`
+      ).bind(prev.id).all()).results || [];
+      const before = new Map(prevRows.map((x, i) => [String(x.tg), i + 1]));
+      const after = new Map(board.map((x, i) => [String(x.tg), i + 1]));
+      for (const x of board) {
+        const myTg = String(x.tg);
+        const myNow = after.get(myTg) || 99, myWas = before.get(myTg);
+        if (myWas == null) continue;
+        const passers = board.filter((y) => {
+          const o = String(y.tg);
+          return o !== myTg && (after.get(o) || 99) < myNow && (before.get(o) || 99) > myWas;
+        });
+        if (passers.length) await addNotif(env, myTg, "overtake", "تجاوزوك بالترتيب ⬆️", passers.map((p) => p.name).slice(0, 2).join(" و ") + " صاروا فوقك بجولة " + r.title);
+      }
+    }
+  } catch (e) { /* the bell is best-effort */ }
+  // best player of the week gets a badge, computed from the settled rounds of this ISO week
+  try {
+    const weekStart = Math.floor(Date.now() / 1000) - 6 * 86400;
+    const top = await env.DB.prepare(
+      `SELECT p.tg, SUM(p.points) AS pts FROM z_picks p JOIN z_rounds rr ON rr.id=p.round_id
+        WHERE rr.status='settled' AND rr.lock_at>=? GROUP BY p.tg ORDER BY pts DESC LIMIT 1`
+    ).bind(weekStart).first();
+    if (top && Number(top.pts) > 0) {
+      await env.DB.prepare("INSERT OR IGNORE INTO z_badges (tg,badge,at) VALUES (?,?,?)").bind(String(top.tg), "week", now()).run();
+    }
+  } catch (e) { /* badge is best-effort */ }
+  // the bot posts the ranking and the results with links back into the app
+  try { await postRoundToChannel(env, r); } catch (e) { /* channel is optional */ }
   // One settlement event per round: eventId makes a repeated settle a no-op in Svix.
   await emitWebhook(env, ctx, "round.settled", {
     round: { id: r.id, tier: r.tier, title: r.title, total_goals: total },
@@ -1109,10 +1413,556 @@ async function finalizeRound(env, r, ctx) {
   return { ok: true, settled: true, total_goals: total, scored };
 }
 
+// ---------- social layer: reasons, leagues, duels, double match, story ----------
+// Everything here is a game layer: it never pays money, never adds random prizes and
+// never changes a pick's points except the announced double match.
+const APP_BASE = (env) => String(env.APP_URL || "https://patient-frost-753bzingo-pro.leithhasan1999.workers.dev").replace(/\/$/, "");
+const appLink = (env, q) => APP_BASE(env) + "/app/?" + new URLSearchParams(q).toString();
+const appOpenLink = (env, q) => APP_BASE(env) + "/open?" + new URLSearchParams(q).toString();
+const shareFor = async (env, matchId) => {
+  const rows = (await env.DB.prepare("SELECT wdl FROM z_picks WHERE match_id=? AND wdl IS NOT NULL").bind(matchId).all()).results || [];
+  const n = rows.length;
+  const c = {};
+  for (const x of rows) c[x.wdl] = (c[x.wdl] || 0) + 1;
+  const pct = {};
+  for (const k of ["1", "X", "2"]) pct[k] = n ? Math.round(((c[k] || 0) * 100) / n) : 0;
+  return { n, pct: pct };
+};
+// The double match: first match of the round by kickoff, announced 6 hours before the lock.
+// The row is stored once, so the announcement never moves.
+async function doubleOf(env, roundId) {
+  const id = Number(roundId) || 0;
+  if (!id) return null;
+  const row = await env.DB.prepare("SELECT * FROM z_double WHERE round_id=?").bind(id).first();
+  if (row) return { round_id: id, match_id: Number(row.match_id), announced_at: Number(row.announced_at) };
+  const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=?").bind(id).first();
+  if (!r) return null;
+  const lock = await roundLockOf(env, r);
+  // The announcement needs a real window: a round created less than six hours before
+  // its lock has no announcement, so it never doubles quietly.
+  const windowFrom = Number(lock) - DOUBLE_LEAD;
+  if (r.status === "open" && r.created_at != null && Number(r.created_at) > windowFrom) return null;
+  if (r.status === "open" && now() < windowFrom) return null;
+  const m = await env.DB.prepare("SELECT id FROM z_matches WHERE round_id=? ORDER BY kickoff, id LIMIT 1").bind(id).first();
+  if (!m) return null;
+  const at = now();
+  await env.DB.prepare("INSERT OR IGNORE INTO z_double (round_id,match_id,announced_at) VALUES (?,?,?)").bind(id, m.id, at).run();
+  const got = await env.DB.prepare("SELECT * FROM z_double WHERE round_id=?").bind(id).first();
+  return { round_id: id, match_id: Number(got.match_id), announced_at: Number(got.announced_at) };
+}
+async function topReason(env, matchId) {
+  const row = await env.DB.prepare(
+    `SELECT r.tg, r.txt, p.name, (SELECT COUNT(*) FROM z_reason_votes v WHERE v.match_id=r.match_id AND v.reason_tg=r.tg) AS votes
+       FROM z_reasons r LEFT JOIN z_players p ON p.tg=r.tg
+      WHERE r.match_id=? ORDER BY votes DESC, r.at ASC LIMIT 1`
+  ).bind(matchId).first();
+  return row && Number(row.votes) > 0 ? { name: row.name || "لاعب", txt: row.txt, votes: Number(row.votes) } : null;
+}
+const matchLocked = (m) => now() >= Number(m.kickoff) - MATCH_LOCK_SECONDS;
+async function reasonSave(env, user, b) {
+  const m = await env.DB.prepare("SELECT m.*, r.status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(Number(b && b.match_id)).first();
+  if (!m) return fail("match_not_found", 404);
+  if (m.status !== "open" || matchLocked(m)) return fail("round_locked", 403);
+  const mine = await env.DB.prepare("SELECT 1 x FROM z_picks WHERE tg=? AND match_id=?").bind(user.id, m.id).first();
+  if (!mine) return fail("pick_required", 403);
+  const txt = String((b && b.txt) || "").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (txt.length < 3) return fail("reason_too_short");
+  await env.DB.prepare(
+    "INSERT INTO z_reasons (match_id,tg,txt,at) VALUES (?,?,?,?) ON CONFLICT(match_id,tg) DO UPDATE SET txt=excluded.txt, at=excluded.at"
+  ).bind(m.id, user.id, txt, now()).run();
+  // a changed reason loses the old votes, so the board stays honest
+  await env.DB.prepare("DELETE FROM z_reason_votes WHERE match_id=? AND reason_tg=?").bind(m.id, user.id).run();
+  return json({ ok: true, match_id: m.id, txt });
+}
+async function reasonsFor(env, user, matchId) {
+  const m = await env.DB.prepare("SELECT * FROM z_matches WHERE id=?").bind(matchId).first();
+  if (!m) return fail("match_not_found", 404);
+  const open = m.hg == null || m.ag == null;
+  const locked = !open || matchLocked(m);
+  if (!locked) return json({ ok: true, hidden: true, items: [], mine: null, voted: null });
+  const rows = (await env.DB.prepare(
+    `SELECT r.tg, r.txt, p.name, (SELECT COUNT(*) FROM z_reason_votes v WHERE v.match_id=r.match_id AND v.reason_tg=r.tg) AS votes
+       FROM z_reasons r LEFT JOIN z_players p ON p.tg=r.tg WHERE r.match_id=? ORDER BY votes DESC, r.at ASC LIMIT 20`
+  ).bind(m.id).all()).results || [];
+  const vote = await env.DB.prepare("SELECT reason_tg FROM z_reason_votes WHERE match_id=? AND voter=?").bind(m.id, user.id).first();
+  return json({
+    ok: true, hidden: false,
+    items: rows.map((x) => ({ tg: String(x.tg), name: x.name || "لاعب", txt: x.txt, votes: Number(x.votes), me: String(x.tg) === String(user.id) })),
+    mine: (rows.find((x) => String(x.tg) === String(user.id)) || {}).txt || null,
+    voted: vote ? vote.reason_tg : null,
+  });
+}
+async function reasonVote(env, user, b) {
+  const m = await env.DB.prepare("SELECT * FROM z_matches WHERE id=?").bind(Number(b && b.match_id)).first();
+  if (!m) return fail("match_not_found", 404);
+  if (m.hg == null || m.ag == null) return fail("round_open", 403);
+  const target = String((b && b.tg) || "");
+  if (target === String(user.id)) return fail("self_vote", 403);
+  const reason = await env.DB.prepare("SELECT 1 x FROM z_reasons WHERE match_id=? AND tg=?").bind(m.id, target).first();
+  if (!reason) return fail("reason_not_found", 404);
+  await env.DB.prepare(
+    "INSERT INTO z_reason_votes (match_id,voter,reason_tg,at) VALUES (?,?,?,?) ON CONFLICT(match_id,voter) DO UPDATE SET reason_tg=excluded.reason_tg, at=excluded.at"
+  ).bind(m.id, user.id, target, now()).run();
+  return json({ ok: true, voted: target });
+}
+
+const LEAGUE_CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+async function leagueCreate(env, user, b) {
+  const prof = await env.DB.prepare("SELECT name FROM z_players WHERE tg=?").bind(user.id).first();
+  if (!prof) return fail("profile_required", 403);
+  const name = String((b && b.name) || "").trim().slice(0, 24);
+  if (name.length < 2) return fail("bad_name");
+  let code = "";
+  for (let i = 0; i < 8 && !code; i++) {
+    let c = "";
+    for (let j = 0; j < 6; j++) c += LEAGUE_CODE[Math.floor(Math.random() * LEAGUE_CODE.length)];
+    const dup = await env.DB.prepare("SELECT 1 x FROM z_leagues WHERE code=?").bind(c).first();
+    if (!dup) code = c;
+  }
+  if (!code) return fail("try_again", 500);
+  const ins = await env.DB.prepare("INSERT INTO z_leagues (code,name,owner,created_at) VALUES (?,?,?,?)").bind(code, name, user.id, now()).run();
+  const id = ins.meta ? ins.meta.last_row_id : null;
+  await env.DB.prepare("INSERT INTO z_league_members (league_id,tg,joined_at) VALUES (?,?,?)").bind(id, user.id, now()).run();
+  return json({ ok: true, id, code, name });
+}
+async function leagueJoin(env, user, b) {
+  const prof = await env.DB.prepare("SELECT name FROM z_players WHERE tg=?").bind(user.id).first();
+  if (!prof) return fail("profile_required", 403);
+  const raw = String((b && b.code) || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (raw.length < 4) return fail("bad_code");
+  const l = await env.DB.prepare("SELECT * FROM z_leagues WHERE code=?").bind(raw).first();
+  if (!l) return fail("league_not_found", 404);
+  await env.DB.prepare("INSERT OR IGNORE INTO z_league_members (league_id,tg,joined_at) VALUES (?,?,?)").bind(l.id, user.id, now()).run();
+  await addNotif(env, l.owner, "league", "صاحب جديد بالليغ", "انضم " + prof.name + " إلى " + l.name);
+  return json({ ok: true, id: l.id, code: l.code, name: l.name });
+}
+async function leagueMine(env, user) {
+  const ls = (await env.DB.prepare("SELECT * FROM z_leagues WHERE id IN (SELECT league_id FROM z_league_members WHERE tg=?) ORDER BY id DESC LIMIT 10").bind(user.id).all()).results || [];
+  const out = [];
+  for (const l of ls) {
+    const r = await env.DB.prepare("SELECT * FROM z_rounds ORDER BY (status='open') DESC, id DESC LIMIT 1").first();
+    let rows = [];
+    if (r) {
+      rows = (await env.DB.prepare(
+        `SELECT p.tg, p.name, COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=p.tg AND round_id=?1),0)
+           + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=?1),0) AS pts
+           FROM z_league_members m JOIN z_players p ON p.tg=m.tg
+          WHERE m.league_id=?2 ORDER BY pts DESC, p.name LIMIT 50`
+      ).bind(r.id, l.id).all()).results || [];
+    }
+    const members = (await env.DB.prepare("SELECT COUNT(*) n FROM z_league_members WHERE league_id=?").bind(l.id).first());
+    out.push({
+      id: l.id, code: l.code, name: l.name, owner: String(l.owner) === String(user.id), members: members ? Number(members.n) : 0,
+      round: r ? { id: r.id, title: r.title, status: r.status } : null,
+      rows: rows.map((x, i) => ({ rank: i + 1, name: x.name, points: Number(x.pts) || 0, me: String(x.tg) === String(user.id) })),
+    });
+  }
+  return json({ ok: true, leagues: out });
+}
+
+async function duelCreate(env, user, b) {
+  const m = await env.DB.prepare("SELECT m.*, r.status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(Number(b && b.match_id)).first();
+  if (!m) return fail("match_not_found", 404);
+  if (m.status !== "open" || matchLocked(m)) return fail("round_locked", 403);
+  const me = await env.DB.prepare("SELECT name FROM z_players WHERE tg=?").bind(user.id).first();
+  if (!me) return fail("profile_required", 403);
+  const name = String((b && b.name) || "").trim();
+  const other = await env.DB.prepare("SELECT tg,name FROM z_players WHERE name_key=?").bind(normName(name)).first();
+  if (!other) return fail("player_not_found", 404);
+  if (String(other.tg) === String(user.id)) return fail("self_duel", 403);
+  const old = await env.DB.prepare("SELECT id FROM z_duels WHERE match_id=? AND ((a=? AND b=?) OR (a=? AND b=?))").bind(m.id, user.id, other.tg, other.tg, user.id).first();
+  if (old) return json({ ok: true, already: true, id: old.id });
+  const ins = await env.DB.prepare("INSERT INTO z_duels (round_id,match_id,a,b,created_at) VALUES (?,?,?,?,?)").bind(m.round_id, m.id, user.id, other.tg, now()).run();
+  await addNotif(env, other.tg, "duel", "تحداك " + me.name + " ⚔️", m.home + " - " + m.away + " — حط توقعك قبل القفل");
+  return json({ ok: true, id: ins.meta ? ins.meta.last_row_id : null });
+}
+async function duelMine(env, user) {
+  const rows = (await env.DB.prepare(
+    `SELECT d.*, m.home, m.away, m.kickoff, m.hg, m.ag, pa.name AS a_name, pb.name AS b_name
+       FROM z_duels d JOIN z_matches m ON m.id=d.match_id
+       LEFT JOIN z_players pa ON pa.tg=d.a LEFT JOIN z_players pb ON pb.tg=d.b
+      WHERE d.a=? OR d.b=? ORDER BY d.id DESC LIMIT 20`
+  ).bind(user.id, user.id).all()).results || [];
+  const out = [];
+  for (const d of rows) {
+    const pa = await env.DB.prepare("SELECT points FROM z_picks WHERE tg=? AND match_id=?").bind(d.a, d.match_id).first();
+    const pb = await env.DB.prepare("SELECT points FROM z_picks WHERE tg=? AND match_id=?").bind(d.b, d.match_id).first();
+    const done = d.hg != null && d.ag != null;
+    const ap = pa && pa.points != null ? Number(pa.points) : null;
+    const bp = pb && pb.points != null ? Number(pb.points) : null;
+    const mine = String(d.a) === String(user.id) ? ap : bp;
+    const theirs = String(d.a) === String(user.id) ? bp : ap;
+    out.push({
+      id: d.id, match: { id: d.match_id, home: d.home, away: d.away, kickoff: d.kickoff, result: done ? { hg: d.hg, ag: d.ag } : null },
+      me: { name: String(d.a) === String(user.id) ? d.a_name : d.b_name, points: mine },
+      them: { name: String(d.a) === String(user.id) ? d.b_name : d.a_name, points: theirs },
+      done, win: done && ap != null && bp != null ? (mine > theirs ? true : mine < theirs ? false : null) : null,
+    });
+  }
+  return json({ ok: true, duels: out });
+}
+async function duelRevenge(env, user, b) {
+  const d = await env.DB.prepare("SELECT * FROM z_duels WHERE id=?").bind(Number(b && b.id)).first();
+  if (!d) return fail("duel_not_found", 404);
+  if (String(d.a) !== String(user.id) && String(d.b) !== String(user.id)) return fail("forbidden", 403);
+  const other = String(d.a) === String(user.id) ? d.b : d.a;
+  // same position in the next open round of the same competition
+  const oldMatch = await env.DB.prepare("SELECT * FROM z_matches WHERE id=?").bind(d.match_id).first();
+  const oldRound = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=?").bind(d.round_id).first();
+  const next = await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? AND status='open' AND id>? ORDER BY id LIMIT 1").bind(oldRound ? oldRound.tier : "free", d.round_id).first();
+  if (!next) return fail("no_open_round", 404);
+  const list = (await env.DB.prepare("SELECT id FROM z_matches WHERE round_id=? ORDER BY kickoff, id").bind(next.id).all()).results || [];
+  const idx = (await env.DB.prepare("SELECT id FROM z_matches WHERE round_id=? ORDER BY kickoff, id").bind(d.round_id).all()).results || [];
+  const pos = idx.findIndex((x) => Number(x.id) === Number(d.match_id));
+  const target = list[pos >= 0 && pos < list.length ? pos : 0];
+  if (!target) return fail("no_match", 404);
+  const ins = await env.DB.prepare("INSERT INTO z_duels (round_id,match_id,a,b,created_at,parent) VALUES (?,?,?,?,?,?)").bind(next.id, target.id, user.id, other, now(), d.id).run();
+  await addNotif(env, other, "duel", "تحدي انتقام ⚔️", "طلب منك تحدي جديد على مباراة الجولة الجاية");
+  return json({ ok: true, id: ins.meta ? ins.meta.last_row_id : null, round_id: next.id, match_id: target.id });
+}
+
+// One card per settled round: best pick, the luckiest correct pick, the biggest surprise.
+async function storyOf(env, user, tier) {
+  const t = TIERS.includes(tier) ? tier : "free";
+  const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? AND status='settled' ORDER BY id DESC LIMIT 1").bind(t).first();
+  if (!r) return json({ ok: true, story: null });
+  const rows = (await env.DB.prepare(
+    `SELECT p.tg, p.points, p.wdl, m.id AS match_id, m.home, m.away, m.hg, m.ag, pl.name
+       FROM z_picks p JOIN z_matches m ON m.id=p.match_id LEFT JOIN z_players pl ON pl.tg=p.tg
+      WHERE p.round_id=? AND p.points IS NOT NULL`
+  ).bind(r.id).all()).results || [];
+  if (!rows.length) return json({ ok: true, story: null });
+  let best = null, luckiest = null;
+  for (const x of rows) {
+    if (!best || Number(x.points) > Number(best.points)) best = x;
+    const correct = x.wdl && ((x.wdl === "1" && x.hg > x.ag) || (x.wdl === "2" && x.hg < x.ag) || (x.wdl === "X" && x.hg === x.ag));
+    if (correct) {
+      const s = await shareFor(env, x.match_id);
+      const p = s.n ? (s.pct[x.wdl] || 0) : 0;
+      if (!luckiest || p < luckiest.pct) luckiest = { ...x, pct: p };
+    }
+  }
+  // surprise: the outcome the fewest players picked in a decided match
+  const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? AND hg IS NOT NULL AND ag IS NOT NULL").bind(r.id).all()).results || [];
+  let surprise = null;
+  for (const m of ms) {
+    const s = await shareFor(env, m.id);
+    if (!s.n) continue;
+    const out = m.hg > m.ag ? "1" : m.hg < m.ag ? "2" : "X";
+    const p = s.pct[out] || 0;
+    if (!surprise || p < surprise.pct) surprise = { home: m.home, away: m.away, result: { hg: m.hg, ag: m.ag }, outcome: out, pct: p };
+  }
+  return json({
+    ok: true,
+    story: {
+      round: { id: r.id, tier: r.tier, title: r.title, total_goals: r.total_goals },
+      best: best && { name: best.name || "لاعب", points: Number(best.points), home: best.home, away: best.away, result: { hg: best.hg, ag: best.ag } },
+      luckiest: luckiest && { name: luckiest.name || "لاعب", pct: luckiest.pct, home: luckiest.home, away: luckiest.away, result: { hg: luckiest.hg, ag: luckiest.ag } },
+      surprise,
+    },
+  });
+}
+
+// Last five results per team, built from the stored ZINGO fixtures. No data, no card.
+async function buildForm(env, m) {
+  const last5 = async (team) => {
+    const rows = (await env.DB.prepare(
+      `SELECT home, away, hg, ag FROM z_matches
+        WHERE hg IS NOT NULL AND ag IS NOT NULL AND (home=? OR away=?) AND id<>? ORDER BY kickoff DESC, id DESC LIMIT 5`
+    ).bind(team, team, m.id).all()).results || [];
+    return rows.map((x) => {
+      const isHome = x.home === team;
+      const gf = isHome ? x.hg : x.ag, ga = isHome ? x.ag : x.hg;
+      return { gf, ga, r: gf > ga ? "W" : gf < ga ? "L" : "D", vs: isHome ? x.away : x.home, home: isHome };
+    });
+  };
+  const [h, a] = [await last5(m.home), await last5(m.away)];
+  // not enough history: the card stays away instead of showing a guess
+  if (h.length < 3 && a.length < 3) return null;
+  return { home: { team: m.home, last: h }, away: { team: m.away, last: a }, crests: { home: m.home_crest || null, away: m.away_crest || null } };
+}
+async function formOf(env, user, matchId) {
+  const m = await env.DB.prepare("SELECT * FROM z_matches WHERE id=?").bind(matchId).first();
+  if (!m) return fail("match_not_found", 404);
+  return json({ ok: true, form: await buildForm(env, m) });
+}
+async function formsForRound(env, user, tier) {
+  const t = TIERS.includes(tier) ? tier : "free";
+  const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? ORDER BY (status='open') DESC, id DESC LIMIT 1").bind(t).first();
+  if (!r) return json({ ok: true, forms: {} });
+  const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=?").bind(r.id).all()).results || [];
+  const teams = [...new Set(ms.flatMap((m) => [m.home, m.away]))];
+  // one query for the whole round: the same list feeds every card, so a weak
+  // connection pays for a single round trip instead of one per match
+  let played = [];
+  if (teams.length) {
+    const ph = teams.map(() => "?").join(",");
+    played = (await env.DB.prepare(
+      `SELECT home, away, hg, ag FROM z_matches WHERE hg IS NOT NULL AND ag IS NOT NULL
+        AND (home IN (${ph}) OR away IN (${ph})) ORDER BY kickoff DESC, id DESC LIMIT 300`
+    ).bind(...teams, ...teams).all()).results || [];
+  }
+  const last5 = (team) => played.filter((x) => x.home === team || x.away === team).slice(0, 5).map((x) => {
+    const isHome = x.home === team;
+    const gf = isHome ? x.hg : x.ag, ga = isHome ? x.ag : x.hg;
+    return { gf, ga, r: gf > ga ? "W" : gf < ga ? "L" : "D", vs: isHome ? x.away : x.home, home: isHome };
+  });
+  const forms = {};
+  for (const m of ms) {
+    const h = last5(m.home), a = last5(m.away);
+    forms[m.id] = h.length < 3 && a.length < 3 ? null : {
+      home: { team: m.home, last: h }, away: { team: m.away, last: a },
+      crests: { home: m.home_crest || null, away: m.away_crest || null },
+    };
+  }
+  return json({ ok: true, round_id: r.id, forms });
+}
+
+// ---------- notification settings + one-shot alerts ----------
+const DEFAULT_PREFS = Object.fromEntries(NOTIF_KINDS.map((k) => [k, true]));
+async function notifPrefs(env, tg) {
+  const row = await env.DB.prepare("SELECT prefs FROM z_notif_prefs WHERE tg=?").bind(tg).first();
+  if (!row) return { ...DEFAULT_PREFS };
+  try { return { ...DEFAULT_PREFS, ...(JSON.parse(row.prefs) || {}) }; } catch (e) { return { ...DEFAULT_PREFS }; }
+}
+async function notifPrefOn(env, tg, kind) {
+  if (!NOTIF_KINDS.includes(kind)) return true;
+  const p = await notifPrefs(env, tg);
+  return p[kind] !== false;
+}
+async function getSettings(env, user) {
+  return json({ ok: true, kinds: NOTIF_KINDS, prefs: await notifPrefs(env, user.id) });
+}
+async function saveNotifPrefs(env, user, b) {
+  const cur = await notifPrefs(env, user.id);
+  const want = (b && b.prefs) || {};
+  for (const k of NOTIF_KINDS) if (want[k] !== undefined) cur[k] = !!want[k];
+  await env.DB.prepare("INSERT INTO z_notif_prefs (tg,prefs) VALUES (?,?) ON CONFLICT(tg) DO UPDATE SET prefs=excluded.prefs").bind(user.id, JSON.stringify(cur)).run();
+  return json({ ok: true, prefs: cur });
+}
+// Inserts a notification at most once per key (lock reminder, double announcement).
+async function notifOnce(env, tg, key, kind, title, body) {
+  const got = await env.DB.prepare("SELECT 1 x FROM z_notif_once WHERE tg=? AND k=?").bind(String(tg), key).first();
+  if (got) return false;
+  await env.DB.prepare("INSERT OR IGNORE INTO z_notif_once (tg,k,at) VALUES (?,?,?)").bind(String(tg), key, now()).run();
+  await addNotif(env, tg, kind, title, body);
+  return true;
+}
+async function streakOf(env, tg) {
+  const rows = (await env.DB.prepare(
+    `SELECT p.round_id, SUM(COALESCE(p.points,0)) AS pts FROM z_picks p JOIN z_rounds r ON r.id=p.round_id
+      WHERE p.tg=? AND r.status='settled' GROUP BY p.round_id ORDER BY p.round_id DESC`
+  ).bind(tg).all()).results || [];
+  let n = 0;
+  for (const x of rows) { if (Number(x.pts) > 0) n++; else break; }
+  return n;
+}
+async function badgesOf(env, tg) {
+  return ((await env.DB.prepare("SELECT badge FROM z_badges WHERE tg=?").bind(tg).all()).results || []).map((x) => x.badge);
+}
+
+// ---------- Telegram: the bot posts the round, the audience calls and the result ----------
+// Resolve the target channel: prefer the Worker env var, fall back to the id we captured
+// automatically from a channel_post update (so the owner never has to type it by hand).
+async function channelChatId(env) {
+  if (env && env.TG_CHANNEL_ID) return String(env.TG_CHANNEL_ID).trim();
+  try { return (await getMeta(env, "tg_channel_id", "")).trim(); } catch (e) { return ""; }
+}
+async function postChannel(env, text, buttons) {
+  const chat = await channelChatId(env);
+  if (!chat) return false;
+  const payload = { chat_id: chat, text, parse_mode: "HTML", disable_web_page_preview: true };
+  if (buttons && buttons.length) payload.reply_markup = { inline_keyboard: buttons };
+  for (const token of botTokens(env)) {
+    const r = await tgCallWith(env, token, "sendMessage", payload);
+    if (r && r.ok) return true;
+  }
+  return false;
+}
+async function postRoundToChannel(env, r) {
+  const q = await env.DB.prepare(
+    `SELECT pl.name, COALESCE(SUM(p.points),0) + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=?1),0) AS pts
+       FROM z_picks p JOIN z_players pl ON pl.tg=p.tg WHERE p.round_id=?1 GROUP BY p.tg ORDER BY pts DESC LIMIT 5`
+  ).bind(r.id).all();
+  const rows = q.results || [];
+  if (!rows.length) return false;
+  const medals = ["🥇", "🥈", "🥉", "4.", "5."];
+  const body = rows.map((x, i) => medals[i] + " " + x.name + " — " + (Number(x.pts) || 0) + " نقطة").join("\n");
+  const text = "<b>نتيجة " + r.title + " · " + r.tier.toUpperCase() + "</b>\nمجموع الأهداف: " + (r.total_goals == null ? "—" : r.total_goals) + "\n\n" + body;
+  const apk = await getApkUrl(env);
+  const btns = [[{ text: "🏆 الترتيب الكامل", url: appLink(env, { s: "ranking", tier: r.tier }) }], [{ text: "⚽ الجولة الجاية", url: appLink(env, { s: "matches", tier: r.tier }) }]];
+  if (apk) btns.push([{ text: "📱 تحميل التطبيق", url: apk }]);
+  return postChannel(env, text, btns);
+}
+async function postAudienceToChannel(env, r) {
+  const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? ORDER BY kickoff, id").bind(r.id).all()).results || [];
+  if (!ms.length) return false;
+  const lines = [];
+  for (const m of ms.slice(0, 8)) {
+    const s = await shareFor(env, m.id);
+    if (!s.n) continue;
+    const top = ["1", "X", "2"].sort((a, b) => s.pct[b] - s.pct[a])[0];
+    const tag = top === "1" ? m.home : top === "2" ? m.away : "تعادل";
+    lines.push(m.home + " - " + m.away + ": " + s.pct["1"] + "% / " + s.pct.X + "% / " + s.pct["2"] + "% · الأغلبية " + tag);
+  }
+  if (!lines.length) return false;
+  const text = "<b>توقعات الجمهور · " + r.title + "</b>\nالقفل صار، والنسب تجمدت:\n\n" + lines.join("\n");
+  const apk = await getApkUrl(env);
+  const btns = [[{ text: "👥 شوف النسب بالتطبيق", url: appLink(env, { s: "matches", tier: r.tier }) }]];
+  if (apk) btns.push([{ text: "📱 تحميل التطبيق", url: apk }]);
+  return postChannel(env, text, btns);
+}
+
+// ---------- channel engagement: daily digest + weekly recap ----------
+// Daily digest: every day (Damascus time) posts today's matches with an invite to predict.
+async function postDailyDigest(env) {
+  const TZ = 3 * 3600;
+  const dayStart = Math.floor((now() + TZ) / 86400) * 86400 - TZ;
+  const dayEnd = dayStart + 86400;
+  const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE kickoff >= ? AND kickoff < ? ORDER BY kickoff, id").bind(dayStart, dayEnd).all()).results || [];
+  if (!ms.length) return false;
+  const lines = ms.slice(0, 14).map((m) => "⚽ " + m.home + " vs " + m.away + " — " + new Date(Number(m.kickoff) * 1000).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Baghdad" }));
+  const text = "<b>مباريات اليوم</b>\n" + lines.join("\n") + "\n\nتوقع النتائج بالتطبيق ونافس الأصدقاء 👇";
+  const apk = await getApkUrl(env);
+  const btns = [[{ text: "⚽ توقع الآن", url: appLink(env, { s: "matches" }) }]];
+  if (apk) btns.push([{ text: "📱 تحميل التطبيق", url: apk }]);
+  return postChannel(env, text, btns);
+}
+
+// Weekly recap: every Monday (Damascus time) posts last week's top 5 players.
+async function postWeeklyRecap(env) {
+  const weekStart = now() - 7 * 86400;
+  const q = await env.DB.prepare(
+    `SELECT pl.name, COALESCE(SUM(p.points),0) AS pts FROM z_picks p JOIN z_players pl ON pl.tg=p.tg JOIN z_rounds rr ON rr.id=p.round_id WHERE rr.status='settled' AND rr.lock_at>=? GROUP BY p.tg ORDER BY pts DESC LIMIT 5`
+  ).bind(weekStart).all();
+  const rows = (q && q.results) || [];
+  if (!rows.length) return false;
+  const medals = ["🥇", "🥈", "🥉", "4.", "5."];
+  const body = rows.map((x, i) => medals[i] + " " + x.name + " — " + (Number(x.pts) || 0) + " نقطة").join("\n");
+  const text = "<b>🏆 أبطال الأسبوع</b>\n\n" + body + "\n\nنافسهم هذا الأسبوع 👇";
+  const apk = await getApkUrl(env);
+  const btns = [[{ text: "🏆 الترتيب", url: appLink(env, { s: "ranking" }) }]];
+  if (apk) btns.push([{ text: "📱 تحميل", url: apk }]);
+  return postChannel(env, text, btns);
+}
+
+// ---------- notifications (جرس التنبيهات) ----------
+// One row per player: the bell shows how many are still unread.
+async function addNotif(env, tg, kind, title, body) {
+  try {
+    // every type can be switched off from the app settings
+    if (!(await notifPrefOn(env, tg, kind))) return;
+    await env.DB.prepare("INSERT INTO z_notifs (tg,kind,title,body,at) VALUES (?,?,?,?,?)").bind(String(tg), kind, title, String(body || ""), now()).run();
+    await pushOut(env, tg, kind, title, String(body || ""));
+  } catch (e) { /* a notification must never break the action it reports */ }
+}
+async function notifList(env, user) {
+  const rows = (await env.DB.prepare("SELECT id,kind,title,body,at,read_at FROM z_notifs WHERE tg=? ORDER BY id DESC LIMIT 30").bind(user.id).all()).results || [];
+  const un = await env.DB.prepare("SELECT COUNT(*) n FROM z_notifs WHERE tg=? AND read_at IS NULL").bind(user.id).first();
+  return json({ ok: true, unread: un ? Number(un.n) || 0 : 0, items: rows.map((r) => ({ id: r.id, kind: r.kind, title: r.title, body: r.body, at: r.at, read: r.read_at != null })) });
+}
+async function notifRead(env, user) {
+  await env.DB.prepare("UPDATE z_notifs SET read_at=? WHERE tg=? AND read_at IS NULL").bind(now(), user.id).run();
+  return json({ ok: true });
+}
+
+// ---------- daily wheel (عجلة الحظ) ----------
+// One free spin every day; spins that were not used pile up. Damascus time (UTC+3, no DST).
+// Prizes are PRO/VIP days, a free name change or nothing. They never add points and
+// never touch the ranking or the weekly board.
+const WHEEL_DAY = 86400;
+const WHEEL_TZ = 3 * 3600;
+const WHEEL_PRIZES_FREE = [
+  { key: "pro1", label: "برو ٢٤ ساعة", w: 20 },
+  { key: "name", label: "تغيير الاسم", w: 13 },
+  { key: "vip1", label: "VIP ٢٤ ساعة", w: 10 },
+  { key: "pro3", label: "برو ٣ أيام", w: 5 },
+  { key: "none", label: "حظ أوفر", w: 52 },
+];
+const WHEEL_PRIZES_PRO = [
+  { key: "vip1", label: "VIP ٢٤ ساعة", w: 20 },
+  { key: "name", label: "تغيير الاسم", w: 13 },
+  { key: "vip3", label: "VIP ٣ أيام", w: 10 },
+  { key: "boost", label: "تعزيز ×2", w: 5 },
+  { key: "none", label: "حظ أوفر", w: 52 },
+];
+const WHEEL_PRIZES_VIP = [
+  { key: "vip7", label: "VIP ٧ أيام", w: 20 },
+  { key: "name", label: "تغيير الاسم", w: 13 },
+  { key: "boost", label: "تعزيز ×2", w: 10 },
+  { key: "vip3", label: "VIP ٣ أيام", w: 5 },
+  { key: "vip1", label: "VIP ٢٤ ساعة", w: 2 },
+  { key: "none", label: "حظ أوفر", w: 50 },
+];
+function wheelPrizes(tier) {
+  if (tier === "pro") return WHEEL_PRIZES_PRO;
+  if (tier === "vip") return WHEEL_PRIZES_VIP;
+  return WHEEL_PRIZES_FREE;
+}
+const WHEEL_PRIZES = WHEEL_PRIZES_FREE;
+const wheelDay = (ts) => Math.floor(((ts == null ? now() : ts) + WHEEL_TZ) / WHEEL_DAY);
+const wheelNextAt = () => (wheelDay() + 1) * WHEEL_DAY - WHEEL_TZ;
+
+// Adds the spins of every day since the last visit (the first visit opens one spin).
+async function wheelState(env, tg) {
+  const row = await env.DB.prepare("SELECT spins,day FROM z_wheel WHERE tg=?").bind(tg).first();
+  const today = wheelDay();
+  if (!row) {
+    await env.DB.prepare("INSERT INTO z_wheel (tg,spins,day,updated_at) VALUES (?,1,?,?) ON CONFLICT(tg) DO NOTHING").bind(tg, today, now()).run();
+    return { spins: 1 };
+  }
+  let spins = Number(row.spins) || 0;
+  const day = Number(row.day) || 0;
+  if (day < today) {
+    spins += today - day;
+    await env.DB.prepare("UPDATE z_wheel SET spins=?, day=?, updated_at=? WHERE tg=?").bind(spins, today, now(), tg).run();
+  }
+  return { spins };
+}
+
+async function wheelGet(env, user, tier) {
+  const t = tier === "pro" || tier === "vip" ? tier : "free";
+  const prizes = wheelPrizes(t);
+  const st = await wheelState(env, user.id);
+  const row = await env.DB.prepare("SELECT last_prize,last_won_at FROM z_wheel WHERE tg=?").bind(user.id).first();
+  const last = row && row.last_prize ? { key: row.last_prize, label: (prizes.find((p) => p.key === row.last_prize) || WHEEL_PRIZES_FREE.find((p) => p.key === row.last_prize) || {}).label || "", at: Number(row.last_won_at) || 0 } : null;
+  return json({ ok: true, spins: st.spins, next_at: st.spins > 0 ? now() : wheelNextAt(), prizes: prizes.map((p) => ({ key: p.key, label: p.label, w: p.w })), last });
+}
+
+async function wheelPrize(env, tg, key) {
+  const add = { pro1: ["pro", 1], pro3: ["pro", 3], vip1: ["vip", 1], vip3: ["vip", 3], vip7: ["vip", 7] }[key];
+  if (add) {
+    const [tier, days] = add;
+    const cur = await env.DB.prepare("SELECT ends_at FROM z_subs WHERE tg=? AND tier=?").bind(tg, tier).first();
+    const base = cur && Number(cur.ends_at) > now() ? Number(cur.ends_at) : now();
+    await env.DB.prepare("INSERT INTO z_subs (tg,tier,ends_at) VALUES (?,?,?) ON CONFLICT(tg,tier) DO UPDATE SET ends_at=excluded.ends_at").bind(tg, tier, base + days * 86400).run();
+    return;
+  }
+  if (key === "name") await env.DB.prepare("UPDATE z_players SET name_changed_at=0 WHERE tg=?").bind(tg).run();
+  if (key === "boost") await env.DB.prepare("UPDATE z_players SET boost_credits = COALESCE(boost_credits,0) + 1 WHERE tg=?").bind(tg).run();
+}
+
+async function wheelSpin(env, user, tier) {
+  const t = tier === "pro" || tier === "vip" ? tier : "free";
+  const prizes = wheelPrizes(t);
+  const st = await wheelState(env, user.id);
+  if (st.spins < 1) return fail("no_spins", 403);
+  const total = prizes.reduce((s, p) => s + p.w, 0);
+  let r = Math.random() * total;
+  let prize = prizes[prizes.length - 1];
+  for (const p of prizes) { if (r < p.w) { prize = p; break; } r -= p.w; }
+  const nowt = now();
+  await env.DB.prepare("UPDATE z_wheel SET spins=?, last_prize=?, last_won_at=?, updated_at=? WHERE tg=?").bind(st.spins - 1, prize.key, nowt, nowt, user.id).run();
+  await wheelPrize(env, user.id, prize.key);
+  if (prize.key !== "none") await addNotif(env, user.id, "wheel", "عجلة الحظ · مبروك!", prize.label + " — صار عندك هالجائزة.");
+  return json({ ok: true, prize: { key: prize.key, label: prize.label }, spins: st.spins - 1, next_at: st.spins - 1 > 0 ? nowt : wheelNextAt(), prizes: prizes.map((p) => ({ key: p.key, label: p.label, w: p.w })) });
+}
+
 async function adminGrant(env, b) {
   if (!["pro", "vip"].includes(b.tier) || !b.tg) return fail("bad_grant");
-  const ends = now() + Math.max(1, Number(b.days || 30)) * 86400;
+  const ends = now() + Math.max(1, Number(b.days || SUB_DAYS)) * 86400;
   await env.DB.prepare("INSERT INTO z_subs (tg,tier,ends_at) VALUES (?,?,?) ON CONFLICT(tg,tier) DO UPDATE SET ends_at=excluded.ends_at").bind(String(b.tg), b.tier, ends).run();
+  await addNotif(env, b.tg, "sub", "صار عندك " + b.tier.toUpperCase(), "الاشتراك فعّال لمدة " + Math.max(1, Number(b.days || SUB_DAYS)) + " يوم");
   return json({ ok: true, ends_at: ends });
 }
 
@@ -1423,7 +2273,21 @@ async function handleTelegram(request, env) {
   await ensureSchema(env);
   const upd = await request.json().catch(() => null);
   if (!upd) return new Response("ok");
+  // Auto-capture the channel id the first time the bot (admin) sees a post there.
+  if (upd.channel_post && upd.channel_post.chat && upd.channel_post.chat.id != null) {
+    const c = upd.channel_post.chat;
+    await setMeta(env, "tg_channel_id", String(c.id)).catch(() => {});
+    if (c.username) await setMeta(env, "tg_channel_username", String(c.username)).catch(() => {});
+    if (c.title) await setMeta(env, "tg_channel_title", String(c.title)).catch(() => {});
+  }
   const appUrl = new URL(request.url).origin + "/";
+  // Capture a channel id if an admin forwards a message from it to the bot.
+  if (upd.message && upd.message.forward_from_chat && upd.message.forward_from_chat.id != null) {
+    const c = upd.message.forward_from_chat;
+    await setMeta(env, "tg_channel_id", String(c.id)).catch(() => {});
+    if (c.username) await setMeta(env, "tg_channel_username", String(c.username)).catch(() => {});
+    if (c.title) await setMeta(env, "tg_channel_title", String(c.title)).catch(() => {});
+  }
   if (upd.message && typeof upd.message.text === "string") {
     const chat = upd.message.chat.id;
     const fromId = String((upd.message.from && upd.message.from.id) || chat);
@@ -1609,10 +2473,53 @@ export default {
     const run = autoResults(env, { force: true, limit: 10 }).catch((e) => console.error("auto results", e));
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(run);
     await run;
+    // after a lock the audience percentages are frozen, so the bot posts them once per round
+    try {
+      const open = (await env.DB.prepare("SELECT * FROM z_rounds WHERE status='open' ORDER BY id DESC LIMIT 6").all()).results || [];
+      for (const r of open) {
+        const lock = await roundLockOf(env, r);
+        if (now() < Number(lock)) continue;
+        const key = "pred_post:" + r.id;
+        const seen = await env.DB.prepare("SELECT v FROM z_meta WHERE k=?").bind(key).first();
+        if (seen) continue;
+        await postAudienceToChannel(env, r);
+        await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(key, String(now())).run();
+      }
+    } catch (e) { /* posting is best-effort */ }
+    // daily digest (once per Damascus day)
+    try {
+      const TZ = 3 * 3600;
+      const dayKey = "digest_day:" + Math.floor((now() + TZ) / 86400);
+      const seen = await env.DB.prepare("SELECT v FROM z_meta WHERE k=?").bind(dayKey).first();
+      if (!seen) {
+        await postDailyDigest(env);
+        await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(dayKey, String(now())).run();
+      }
+    } catch (e) { /* best-effort */ }
+    // weekly recap (every Monday, Damascus time)
+    try {
+      const TZ = 3 * 3600;
+      const d = new Date((now() + TZ) * 1000);
+      if (d.getUTCDay() === 1) {
+        const weekKey = "recap_week:" + Math.floor((now() + TZ) / (7 * 86400));
+        const seen = await env.DB.prepare("SELECT v FROM z_meta WHERE k=?").bind(weekKey).first();
+        if (!seen) {
+          await postWeeklyRecap(env);
+          await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(weekKey, String(now())).run();
+        }
+      }
+    } catch (e) { /* best-effort */ }
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/tg-webhook") return handleTelegram(request, env);
+    // AgentMail posts the agent's replies here. The Svix signature is the
+    // authentication, so this route needs no session.
+    if (url.pathname === "/api/agentmail/webhook") {
+      if (request.method !== "POST") return fail("method", 405);
+      const r = await handleAgentmailWebhook(request, env);
+      return json(r.body, r.status);
+    }
     // Preflight for the standalone app (session header + JSON body); the bot and the Mini App never send it.
     if (request.method === "OPTIONS" && url.pathname.startsWith("/api/")) {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -1625,8 +2532,15 @@ export default {
       const h = new Headers(res.headers);
       h.set("Access-Control-Allow-Origin", "*");
       h.set("Cross-Origin-Resource-Policy", "cross-origin");
-      const fresh = url.pathname.endsWith("/") || /\.(html|json)$/.test(url.pathname);
-      h.set("Cache-Control", fresh ? "no-store" : "public, max-age=300");
+      const fresh = url.pathname.endsWith("/") || /\.(html|json|css|js)$/.test(url.pathname);
+      if (fresh) {
+        h.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+        h.set("Pragma", "no-cache");
+        h.set("CDN-Cache-Control", "no-store");
+        h.set("Cloudflare-CDN-Cache-Control", "no-store");
+      } else {
+        h.set("Cache-Control", "public, max-age=300");
+      }
       return new Response(res.body, { status: res.status, headers: h });
     }
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
@@ -1653,7 +2567,7 @@ export default {
       }
       return json({
         ok: true, auth: ids.length > 0, football: Boolean(env.FOOTBALL_DATA_ORG_TOKEN),
-        highlightly: Boolean(env.HIGHLIGHTLY_KEY), webhooks: Boolean(env.SVIX_API_KEY), fixtures, last_sync: lastSync, sync, lineup, bot_ids: ids,
+        highlightly: Boolean(env.HIGHLIGHTLY_KEY), webhooks: Boolean(env.SVIX_API_KEY), agentmail: agentmailEnabled(env), fixtures, last_sync: lastSync, sync, lineup, bot_ids: ids,
       });
     }
     try {
@@ -1677,6 +2591,11 @@ export default {
       }
       // Public: an installed app asks this without a session to know if it needs an update.
       if (url.pathname === "/api/app/version") return json(await appVersionInfo(env));
+      // Public: shows whether the bot has captured the channel id for auto-posting.
+      if (url.pathname === "/api/channel") {
+        const id = await channelChatId(env);
+        return json({ ok: true, id, source: env.TG_CHANNEL_ID ? "env" : (id ? "db" : "none"), username: await getMeta(env, "tg_channel_username", ""), title: await getMeta(env, "tg_channel_title", "") });
+      }
       const user = await authUser(request, env);
       if (!user || user.reason) return json({ ok: false, error: "unauthorized", reason: user && user.reason }, 401);
       const post = request.method === "POST";
@@ -1689,6 +2608,16 @@ export default {
       }
       if (url.pathname.startsWith("/api/challenge")) return handleChallenge(request, env, user, url.pathname, q, body);
       switch (url.pathname) {
+        case "/api/settings": return post ? saveNotifPrefs(env, user, body) : getSettings(env, user);
+        case "/api/reasons": return post ? reasonSave(env, user, body) : reasonsFor(env, user, Number(q.get("match_id")) || 0);
+        case "/api/reasons/vote": return post ? reasonVote(env, user, body) : fail("method", 405);
+        case "/api/league": return post ? leagueCreate(env, user, body) : leagueMine(env, user);
+        case "/api/league/join": return post ? leagueJoin(env, user, body) : fail("method", 405);
+        case "/api/duel": return post ? duelCreate(env, user, body) : duelMine(env, user);
+        case "/api/duel/revenge": return post ? duelRevenge(env, user, body) : fail("method", 405);
+        case "/api/story": return storyOf(env, user, q.get("tier") || "free");
+        case "/api/form": return formOf(env, user, Number(q.get("match_id")) || 0);
+        case "/api/forms": return formsForRound(env, user, q.get("tier") || "free");
         case "/api/apk": return json({ ok: true, url: await getApkUrl(env) });
         case "/api/me": return me(env, user);
         case "/api/profile": return post ? saveProfile(env, user, body) : fail("method", 405);
@@ -1699,6 +2628,12 @@ export default {
         case "/api/ranking": return ranking(env, user, q.get("tier") || "free", Number(q.get("id")) || 0);
         case "/api/champions": return champions(env, user, q.get("limit"), q.get("tier"));
         case "/api/rank": return rankMe(env, user);
+        case "/api/wheel": return wheelGet(env, user, q.get("tier") || (body && body.tier) || "free");
+        case "/api/wheel/spin": return post ? wheelSpin(env, user, (body && body.tier) || q.get("tier") || "free") : fail("method", 405);
+        case "/api/notifications": return notifList(env, user);
+        case "/api/notifications/read": return post ? notifRead(env, user) : fail("method", 405);
+        case "/api/claims": return claimsMine(env, user);
+        case "/api/claims/request": return post ? claimRequest(env, user, body) : fail("method", 405);
         case "/api/rank/leaderboard": return rankLeaderboard(env, user, q.get("limit"));
         case "/api/player": return publicPlayer(env, q.get("key"));
         case "/api/push/register": return post ? registerPush(env, user, body) : fail("method", 405);
@@ -1730,6 +2665,14 @@ export default {
           }
           return json(await appVersionInfo(env));
         }
+        // Sends one notification to the caller's own devices, so "did it arrive while
+        // the app was closed?" has an answer without waiting for a real event.
+        if (url.pathname === "/api/admin/push-test") {
+          if (!post) return fail("method", 405);
+          const n = await env.DB.prepare("SELECT COUNT(*) n FROM z_push_tokens WHERE tg=?").bind(user.id).first();
+          await pushOut(env, user.id, "sub", "إشعار تجريبي 🔔", "إذا وصلتك هالرسالة والتطبيق مسكّر، الإشعارات شغالة.");
+          return json({ ok: true, tokens: n ? Number(n.n) : 0, fcm: !!env.FCM_SA_JSON, telegram: env.TG_PUSH !== "0" });
+        }
         if (url.pathname === "/api/admin/apk") {
           if (request.method === "GET") { const u = await getApkUrl(env); return json({ ok: true, url: u }); }
           if (!post) return fail("method", 405);
@@ -1737,6 +2680,36 @@ export default {
           if (!/^https?:\/\//i.test(u)) return fail("bad_url");
           await setApkUrl(env, u);
           return json({ ok: true, url: u });
+        }
+        if (url.pathname === "/api/admin/claims") { return post ? adminClaimDone(env, body) : adminClaims(env); }
+        if (url.pathname === "/api/admin/agentmail") {
+          // The agent's inbox address, and one email sent through it.
+          if (!agentmailEnabled(env)) return fail("agentmail_off", 503);
+          if (!post) return json({ ok: true, inbox: await agentInbox(env), last: await getMeta(env, "agentmail_last", "") });
+          const to = String((body && body.to) || "").trim();
+          if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return fail("bad_email");
+          const res = await sendAgentMail(env, { to, subject: String((body && body.subject) || "ZINGO"), text: String((body && body.text) || "") });
+          return json({ ok: true, id: res && res.messageId });
+        }
+        if (url.pathname === "/api/admin/webhook") {
+          if (!post) return fail("method", 405);
+          const secret = String(env.TG_WEBHOOK_SECRET || "");
+          const hookUrl = new URL(request.url).origin + "/tg-webhook";
+          const res = await tgCall(env, "setWebhook", { url: hookUrl, secret_token: secret, allowed_updates: ["message", "edited_message", "channel_post", "edited_channel_post", "callback_query"], drop_pending_updates: false });
+          return json({ ok: !!(res && res.ok), result: res });
+        }
+        if (url.pathname === "/api/admin/channel") {
+          if (request.method === "GET") {
+            const id = await channelChatId(env);
+            return json({ ok: true, id, source: env.TG_CHANNEL_ID ? "env" : (id ? "db" : "none"), username: await getMeta(env, "tg_channel_username", ""), title: await getMeta(env, "tg_channel_title", "") });
+          }
+          if (!post) return fail("method", 405);
+          const v = String((body && (body.id || body.chat_id)) || "").trim();
+          if (!v) return fail("bad_id");
+          await setMeta(env, "tg_channel_id", v);
+          if (body.username) await setMeta(env, "tg_channel_username", String(body.username).trim());
+          if (body.title) await setMeta(env, "tg_channel_title", String(body.title).trim());
+          return json({ ok: true, id: v });
         }
         if (!post) return fail("method", 405);
         if (url.pathname === "/api/admin/round/delete") return adminDeleteRound(env, body);

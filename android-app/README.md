@@ -126,6 +126,26 @@ npx cap sync android
    - تطبيق مفتوح: `pushNotificationReceived` يعرض Toast داخل التطبيق.
    - ضغط الإشعار: `pushNotificationActionPerformed` ينقلك إلى التبويب (matches/ranking/champions/me).
 
+## تشغيل الإشعارات والتطبيق مسكّر (الخطوات المتبقية)
+
+الخادم صار يبعت الإشعارات بنفسه (`pushOut` في `worker.js`): رسالة تلغرام لحساب تلغرام،
+ودفع FCM لتطبيق الأندرويد. لتشتغل على الأندرويد لازم هالثلاث خطوات مرة وحدة:
+
+1. **مشروع Firebase**: أنشئه بـ package name `com.zingopro.competition`، ونزّل `google-services.json`.
+2. **الملف داخل الـAPK**: ما ينحفظ بالريبو. حفظه كـ secret بالريبو باسم `GOOGLE_SERVICES_JSON`
+   (نص base64 للملف: `base64 -w0 google-services.json`). الـworkflow بيكتبه وقت البناء.
+3. **مفتاح الإرسال للخادم**: Firebase → Project settings → Service accounts → Generate new private key.
+   حفظ الـJSON كامل كـ secret للـWorker باسم `FCM_SA_JSON`:
+   `npx wrangler secret put FCM_SA_JSON`
+
+بعدها: بناء APK جديد (push على main يلمس `android-app/**`)، وتنصيبه. أول فتح بيسجّل توكن FCM
+بجدول `z_push_tokens`. للتأكد: `POST /api/admin/push-test` (بجلسة الآدمن) ويقول عدد الأجهزة
+المسجّلة، ويبعت إشعار لعندك — سكّر التطبيق وشوف إذا وصل.
+
+- أنواع تُبعت برّا التطبيق فقط: تحدي، جائزة، اشتراك، عجلة، ليغ، مباراة مضاعفة، تذكير القفل.
+  نتيجة الجولة تبقى على جرس التطبيق لأنها بتوصل لكل اللاعبين دفعة وحدة.
+- `TG_PUSH=0` يوقف رسائل تلغرام (اختياري).
+
 ### إرسال إشعار تجريبي
 من Firebase Console → Cloud Messaging → Send test message، أدخل توكن الجهاز (يظهر في logcat/Android Studio) — يجب أن يصل حتى لو كان التطبيق مغلقاً.
 

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
   <meta name="theme-color" content="#0a1224" />
   <title>ZINGO</title>
-  <link rel="stylesheet" href="./assets/style.css" />
+  <link rel="stylesheet" href="./assets/style.css?v=20261214030752" />
 </head>
 <body>
   <div id="boot" class="boot">
@@ -20,8 +20,10 @@
     </div>
     <div class="top-actions">
       <span id="net" class="pill net" title="حالة الاتصال">متصل</span>
+      <button id="bell" class="icon-btn bell" aria-label="الإشعارات" title="الإشعارات">🔔<i class="bell-dot" hidden></i></button>
       <button id="adm" class="icon-btn" aria-label="الإدارة" title="إدارة زينغو">⚙</button>
       <button id="refresh" class="icon-btn" aria-label="تحديث">↻</button>
+      <button id="rules" class="icon-btn help" aria-label="القواعد" title="قواعد المسابقة">؟</button>
     </div>
   </header>
 
@@ -76,6 +78,6 @@
 
   <!-- يقرأ نسخة التطبيق المثبّتة، وبعدها يشغّل الواجهة الحيّة من السيرفر -->
   <script src="./assets/build.js"></script>
-  <script src="./assets/boot.js"></script>
+  <script src="./assets/boot.js?v=20261214030752"></script>
 </body>
 </html>

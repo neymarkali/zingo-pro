@@ -12,7 +12,8 @@ const wrap = (s, args = []) => ({
   all: async () => ({ results: sql.prepare(s).all(...args) }),
 });
 const DB = { prepare: (s) => wrap(s), batch: async (st) => { for (const x of st) await x.run(); return []; } };
-const env = { DB, ASSETS: { fetch: async () => new Response("asset") }, TELEGRAM_BOT_TOKEN: "123:TEST", DEV_AUTH: "1", ADMIN_IDS: "1" };
+// TG_PUSH="0": the tests never call api.telegram.org to deliver a notification
+const env = { DB, ASSETS: { fetch: async () => new Response("asset") }, TELEGRAM_BOT_TOKEN: "123:TEST", DEV_AUTH: "1", ADMIN_IDS: "1", TG_PUSH: "0" };
 // the Workers Cache API does not exist in Node; fdo() only uses it to save quota
 globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
 const call = async (path, { user = "1", body, init } = {}) => {
@@ -144,6 +145,33 @@ assert.deepEqual(ch.rounds[0].prizes, [300, 188, 113], "3 participants -> 750 po
 assert.equal(ch.rounds[0].top[0].me, false);
 assert.equal((await call("/api/champions", { user: "4" })).rounds[0].top[0].me, true, "the viewer's own name is flagged");
 
+// prize claims: only the top three of a settled round, once each
+assert.equal((await call("/api/claims/request", { user: "4", body: { round_id: rd.round_id + 9999 } })).error, "round_not_found");
+assert.equal((await call("/api/claims/request", { user: "1", body: { round_id: rd.round_id } })).error, "not_top3", "a player outside the top three cannot claim");
+assert.equal((await call("/api/claims/request", { user: "4", body: { round_id: rd.round_id } })).error, "bad_wallet", "no wallet, no claim");
+assert.equal((await call("/api/claims/request", { user: "4", body: { round_id: rd.round_id, wallet: "paypal", wallet_no: "123456", holder: "سامر" } })).error, "bad_wallet");
+assert.equal((await call("/api/claims/request", { user: "4", body: { round_id: rd.round_id, wallet: "sham", wallet_no: "123", holder: "سامر" } })).error, "bad_wallet_no");
+assert.equal((await call("/api/claims/request", { user: "4", body: { round_id: rd.round_id, wallet: "sham", wallet_no: "0930123456" } })).error, "bad_holder");
+const cl = await call("/api/claims/request", { user: "4", body: { round_id: rd.round_id, wallet: "syriatel", wallet_no: "0930 123 456", holder: "سامر" } });
+assert.equal(cl.ok, true); assert.equal(cl.claim.rank, 1);
+assert.deepEqual([cl.claim.wallet, cl.claim.wallet_no, cl.claim.holder], ["syriatel", "0930123456", "سامر"], "the wallet reaches the owner clean");
+assert.equal(cl.claim.prize, "🥇 اشتراك VIP إضافي + ٢٥٠ ليرة سورية", "the claim carries the FREE prize text");
+assert.equal((await call("/api/claims/request", { user: "4", body: { round_id: rd.round_id } })).already, true, "one claim per player per round");
+const mineC = await call("/api/claims", { user: "4" });
+assert.equal(mineC.claims.length, 1); assert.equal(mineC.claims[0].status, "open");
+assert.equal(mineC.claims[0].wallet_no, "0930123456", "the player sees the wallet he sent");
+assert.equal(mineC.claims[0].title, "الجولة 1", "the claim shows its round");
+assert.equal((await call("/api/claims", { user: "2" })).claims.length, 0);
+const ac = await call("/api/admin/claims");
+assert.equal(ac.claims.length, 1); assert.equal(ac.claims[0].name, "الصقر");
+assert.deepEqual([ac.claims[0].wallet, ac.claims[0].wallet_no, ac.claims[0].holder], ["syriatel", "0930123456", "سامر"], "the admin list shows where to send the money");
+assert.equal((await call("/api/admin/claims", { user: "2" })).s, 403, "players never see other claims");
+assert.equal((await call("/api/admin/claims", { body: { id: ac.claims[0].id } })).ok, true);
+assert.equal((await call("/api/claims", { user: "4" })).claims[0].status, "done", "the owner marks the prize as delivered");
+const n4 = await call("/api/notifications", { user: "4" });
+assert.ok(n4.unread >= 2, "claim sent + prize delivered both ring the bell");
+assert.equal((await call("/api/notifications", { user: "4" })).items[0].title, "تم تسليم جائزتك 🎉");
+
 // admin lists
 const ar = await call("/api/admin/rounds");
 assert.equal(ar.rounds.length, 3); assert.equal(ar.rounds.find((r) => r.id === rd.round_id).players, 3);
@@ -158,15 +186,15 @@ const sl = await call("/api/admin/round", { body: { tier: "free", title: "إقف
   { home: "AAA", away: "BBB", kickoff: t0 + 7200 },
   { home: "CCC", away: "DDD", kickoff: t0 + 600 },
 ] } });
-const sv = await call("/api/round?tier=free&id=" + sl.round_id, { user: "2" });
-const early = sv.matches.find((m) => m.kickoff === t0 + 600), late = sv.matches.find((m) => m.kickoff === t0 + 7200);
-assert.equal(sv.round.lock_at, t0 + 600 - 1800, "the round closes 30 minutes before its first kickoff");
+const svRound = await call("/api/round?tier=free&id=" + sl.round_id, { user: "2" });
+const early = svRound.matches.find((m) => m.kickoff === t0 + 600), late = svRound.matches.find((m) => m.kickoff === t0 + 7200);
+assert.equal(svRound.round.lock_at, t0 + 600 - 1800, "the round closes 30 minutes before its first kickoff");
 assert.equal(early.locked, true, "a match closes 30 minutes before kickoff");
 assert.equal(late.locked, false, "a later match stays open");
 assert.equal(early.closes_at, t0 + 600 - 1800, "close time is kickoff - 30 minutes");
 assert.equal(late.closes_at, t0 + 7200 - 1800);
 assert.equal((await call("/api/predict", { user: "2", body: { match_id: late.id, wdl: "1" } })).ok, true, "later match still accepts picks");
-assert.equal(sv.round.ends_at, t0 + 7200 + 7200, "round ends two hours after the last kickoff");
+assert.equal(svRound.round.ends_at, t0 + 7200 + 7200, "round ends two hours after the last kickoff");
 // a round whose first match is still ahead stays open for every match
 const so = await call("/api/admin/round", { body: { tier: "free", title: "مفتوحة", lock_at: t0 + 100000, matches: [
   { home: "EEE", away: "FFF", kickoff: t0 + 10800 },
@@ -562,6 +590,98 @@ assert.equal((await call("/api/admin/players?q=mo%20hilal")).players.length, 1, 
 assert.equal((await call("/api/admin/players?q=HILAL")).players.length, 1, "search ignores case");
 assert.equal((await call("/api/admin/grant", { body: { tg: "9", tier: "pro", days: 30 } })).ok, true);
 assert.equal((await call("/api/admin/players?q=Mo_hilal")).players[0].subs[0].tier, "pro", "the grant shows on the found player");
+
+// ---------- social layer: crowd, analyst, leagues, duels, story, settings ----------
+const soc = await call("/api/admin/round", { body: { tier: "free", title: "اجتماعية", lock_at: lock, matches: [{ home: "SOC", away: "SOCA", kickoff: lock }] } });
+let socView = await call("/api/round?tier=free&id=" + soc.round_id, { user: "2" });
+const SM = socView.matches[0].id;
+assert.equal(socView.matches[0].share, null, "the crowd stays hidden until you save your own pick");
+assert.equal(socView.double, null, "a round created inside the six-hour window has no double match");
+await call("/api/predict", { user: "2", body: { match_id: SM, wdl: "1" } });
+await call("/api/predict", { user: "4", body: { match_id: SM, wdl: "2" } });
+socView = await call("/api/round?tier=free&id=" + soc.round_id, { user: "2" });
+assert.equal(socView.matches[0].share.n, 2, "after the save the crowd shows two picks");
+assert.equal(socView.matches[0].share.pct["1"], 50);
+assert.equal(socView.matches[0].top_reason, null, "no reasons before the lock");
+
+// the analyst: one short reason before the lock, read and voted after it
+assert.equal((await call("/api/reasons", { user: "9", body: { match_id: SM, txt: "بلا توقع" } })).error, "pick_required");
+assert.equal((await call("/api/reasons", { user: "2", body: { match_id: SM, txt: "a" } })).error, "reason_too_short");
+assert.equal((await call("/api/reasons", { user: "2", body: { match_id: SM, txt: "الضيف تعبان برا أرضه" } })).ok, true);
+const hid = await call("/api/reasons?match_id=" + SM, { user: "4" });
+assert.equal(hid.hidden, true, "reasons stay private until the lock");
+assert.equal((await call("/api/admin/settle", { body: { round_id: soc.round_id, results: [{ match_id: SM, hg: 2, ag: 1 }] } })).settled, true);
+const rv = await call("/api/reasons?match_id=" + SM, { user: "4" });
+assert.equal(rv.hidden, false);
+assert.equal(rv.items[0].txt, "الضيف تعبان برا أرضه");
+assert.equal(rv.items[0].me, false);
+assert.equal((await call("/api/reasons/vote", { user: "2", body: { match_id: SM, tg: "2" } })).error, "self_vote");
+assert.equal((await call("/api/reasons/vote", { user: "4", body: { match_id: SM, tg: "2" } })).ok, true);
+assert.equal((await call("/api/reasons?match_id=" + SM, { user: "4" })).items[0].votes, 1);
+
+// private leagues: a code, members only
+const lgc = await call("/api/league", { user: "2", body: { name: "ليغ الشلة" } });
+assert.equal(lgc.ok, true);
+assert.match(lgc.code, /^[A-Z2-9]{6}$/);
+assert.equal((await call("/api/league/join", { user: "4", body: { code: lgc.code } })).ok, true);
+assert.equal((await call("/api/league/join", { user: "4", body: { code: "ZZZZZZ" } })).error, "league_not_found");
+assert.equal((await call("/api/league/join", { user: "4", body: { code: "" } })).error, "bad_code");
+const lg2 = await call("/api/league", { user: "2" });
+assert.equal(lg2.leagues.length, 1);
+assert.equal(lg2.leagues[0].members, 2);
+assert.equal(lg2.leagues[0].code, lgc.code);
+assert.ok(lg2.leagues[0].rows.every((r) => ["سلطان", "الصقر"].includes(r.name)), "only members appear on the league board");
+assert.equal((await call("/api/league", { user: "9" })).leagues.length, 0, "an outsider sees no league");
+
+// friend duels: result after the match, then a revenge on the next round
+const head2 = await call("/api/admin/round", { body: { tier: "free", title: "تحدي مباشر", lock_at: lock, matches: [{ home: "DUE", away: "DUA", kickoff: lock }] } });
+const dv = await call("/api/round?tier=free&id=" + head2.round_id, { user: "2" });
+const DM = dv.matches[0].id;
+await call("/api/predict", { user: "2", body: { match_id: DM, wdl: "1" } });
+await call("/api/predict", { user: "4", body: { match_id: DM, wdl: "2" } });
+assert.equal((await call("/api/duel", { user: "2", body: { match_id: DM, name: "سلطان" } })).error, "self_duel");
+assert.equal((await call("/api/duel", { user: "2", body: { match_id: DM, name: "ما في حدا" } })).error, "player_not_found");
+const duel = await call("/api/duel", { user: "2", body: { match_id: DM, name: "الصقر" } });
+assert.equal(duel.ok, true);
+assert.equal((await call("/api/duel", { user: "2", body: { match_id: DM, name: "الصقر" } })).already, true, "one duel between the same two players per match");
+assert.equal((await call("/api/duel", { user: "4", body: { match_id: DM, name: "سلطان" } })).already, true, "the friend sees the same duel");
+await call("/api/admin/settle", { body: { round_id: head2.round_id, results: [{ match_id: DM, hg: 1, ag: 0 }] } });
+const dl = await call("/api/duel", { user: "2" });
+const d7 = dl.duels.find((x) => x.match.id === DM);
+assert.equal(d7.done, true);
+assert.equal(d7.win, true, "the home win pick beats the away pick");
+assert.equal(d7.me.points, 2);
+const next = await call("/api/admin/round", { body: { tier: "free", title: "الجولة الجاية", lock_at: lock, matches: [{ home: "REV", away: "REA", kickoff: lock }] } });
+const rev = await call("/api/duel/revenge", { user: "2", body: { id: d7.id } });
+assert.equal(rev.ok, true);
+assert.equal(rev.round_id, next.round_id, "revenge lands on the next open round");
+assert.equal(rev.match_id, (await call("/api/round?tier=free&id=" + next.round_id, { user: "2" })).matches[0].id);
+
+// story card and recent form come from stored results only
+const story = await call("/api/story?tier=free", { user: "2" });
+assert.ok(story.story, "a settled round makes a story card");
+assert.equal(story.story.round.id, next.round_id - 1, "the latest settled round is the story");
+assert.ok(story.story.best && story.story.best.name);
+assert.ok(story.story.surprise, "the biggest surprise is computed from the crowd");
+assert.equal((await call("/api/story?tier=vip", { user: "2" })).story, null, "an empty tier has no story");
+const formsNow = await call("/api/forms?tier=free", { user: "2" });
+assert.ok(Object.keys(formsNow.forms).length > 0, "forms follow the open round");
+assert.ok(Object.values(formsNow.forms).every((x) => x === null), "no form card when the teams have no saved history");
+
+// settings: every kind can be switched off
+const set0 = await call("/api/settings", { user: "2" });
+assert.equal(set0.prefs.round, true, "all notifications are on by default");
+assert.equal((await call("/api/settings", { user: "2", body: { prefs: { wheel: false } } })).prefs.wheel, false);
+assert.equal((await call("/api/settings", { user: "2" })).prefs.wheel, false, "the choice is kept");
+assert.equal((await call("/api/settings", { user: "2", body: { prefs: { round: false } } })).prefs.round, false);
+const nBefore = (await call("/api/notifications", { user: "2" })).items.length;
+await call("/api/admin/settle", { body: { round_id: next.round_id, results: [{ match_id: rev.match_id, hg: 0, ag: 0 }] } });
+const nAfter = (await call("/api/notifications", { user: "2" })).items;
+assert.ok(nAfter.slice(0, nAfter.length - nBefore).every((n) => n.kind !== "round"), "the round notification stays off when the player switched it off");
+
+// friends see the overtake, streaks and badges live on the profile
+assert.equal(typeof (await call("/api/me", { user: "2" })).streak, "number", "the streak is on the profile");
+assert.ok(Array.isArray((await call("/api/me", { user: "2" })).badges));
 
 // not found / assets
 assert.equal((await call("/api/nope")).s, 404);
