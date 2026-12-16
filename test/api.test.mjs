@@ -514,20 +514,76 @@ assert.equal((await call("/api/ranking?tier=free&id=" + crd.round_id, { user: "2
 const ck2 = Math.floor(Date.now() / 1000) + 5 * 3600;
 await call("/api/admin/round", { body: { tier: "free", title: "بلا تشكيلة", lock_at: ck2, matches: [{ home: "NOH", away: "NOA", kickoff: ck2 }] } });
 const nm = (await call("/api/round?tier=free", { user: "2" })).matches[0].id;
+// a room needs lineups: without them the draft cannot start, so create refuses it
+assert.equal((await call("/api/challenge/create", { user: "2", body: { match_id: nm } })).error, "lineups_unavailable");
+const postNM = async () => { for (const team of ["home", "away"]) assert.equal((await call("/api/admin/lineup", { body: { match_id: nm, team, players: mkLine(team) } })).ok, true, "lineup " + team); };
+const clearNM = () => sql.prepare("DELETE FROM z_match_lineups WHERE match_id=?").run(nm);
+await postNM();
 const c2 = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
+assert.equal(c2.ok, true, "create works when lineups are ready");
 sql.prepare("UPDATE z_challenges SET kickoff=? WHERE id=?").run(t0 - 5, c2.id);
 assert.equal((await call("/api/challenge/state?id=" + c2.id, { user: "2" })).challenge.cancel_reason, "no_opponent");
 const c3 = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
 await call("/api/challenge/join", { user: "4", body: { code: c3.code } });
+clearNM(); // the lineups disappear before the draft can finish
 sql.prepare("UPDATE z_challenges SET kickoff=?, lineup_deadline=? WHERE id=?").run(t0 + 600, t0 - 5, c3.id);
 assert.equal((await call("/api/challenge/state?id=" + c3.id, { user: "4" })).challenge.cancel_reason, "no_lineup");
 assert.equal((await call("/api/challenge/create", { user: "2", body: { match_id: nm + 999 } })).error, "match_not_found");
+// a waiting room whose match lost its lineups can no longer be joined
+const c5 = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
+assert.equal(c5.error, "lineups_unavailable", "still no lineups");
+await postNM();
+const c5b = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
+assert.equal(c5b.ok, true);
+clearNM();
+assert.equal((await call("/api/challenge/join", { user: "4", body: { code: c5b.code } })).error, "lineups_unavailable");
+await postNM();
 // cancellation: the draft was still open at kickoff
 const c4 = await call("/api/challenge/create", { user: "2", body: { match_id: nm } });
 await call("/api/challenge/join", { user: "4", body: { code: c4.code } });
 sql.prepare("UPDATE z_challenges SET kickoff=? WHERE id=?").run(t0 - 5, c4.id);
 assert.equal((await call("/api/challenge/state?id=" + c4.id, { user: "4" })).challenge.cancel_reason, "match_started");
-assert.ok((await call("/api/challenge/list", { user: "2" })).challenges.length >= 4);
+const lst = (await call("/api/challenge/list", { user: "2" })).challenges;
+assert.ok(lst.length >= 4);
+assert.equal(lst[0].home, "NOH", "the list carries the match names");
+
+// a real lineup is not always 4-3-3: when the asked position runs out, any starter is allowed
+const ck3 = Math.floor(Date.now() / 1000) + 5 * 3600;
+const frd = await call("/api/admin/round", { body: { tier: "free", title: "مرن", lock_at: ck3, matches: [{ home: "FLX", away: "FLY", kickoff: ck3 }] } });
+const fm = (await call("/api/round?tier=free&id=" + frd.round_id, { user: "2" })).matches[0].id;
+const pos343 = ["GK", "DEF", "DEF", "DEF", "MID", "MID", "MID", "MID", "FWD", "FWD", "FWD"];
+for (const team of ["home", "away"]) {
+  const players = pos343.map((p, i) => ({ id: `${team}f_${i}`, name: `${team} f${i + 1}`, position: p, shirt: i + 1, starter: 1 }));
+  assert.equal((await call("/api/admin/lineup", { body: { match_id: fm, team, players } })).ok, true, "flex lineup " + team);
+}
+const f1 = await call("/api/challenge/create", { user: "2", body: { match_id: fm } });
+const fj = await call("/api/challenge/join", { user: "4", body: { code: f1.code } });
+assert.equal(fj.challenge.status, "drafting");
+let anyUsed = false;
+for (let i = 0; i < 22; i++) {
+  const u = i % 2 === 0 ? "2" : "4";
+  const stFull = await call("/api/challenge/state?id=" + f1.id, { user: u });
+  const need = stFull.challenge.next_position;
+  const takenIds = new Set(stFull.taken.map((x) => x.player_id));
+  const all = [...stFull.lineups.home, ...stFull.lineups.away].filter((p) => p.starter && !takenIds.has(p.player_id));
+  const same = all.filter((p) => p.position === need);
+  let target;
+  if (same.length) {
+    assert.notEqual(need, "ANY", "ANY only when the asked position is empty");
+    target = same[0];
+  } else {
+    assert.equal(need, "ANY", "asked position ran out -> any starter");
+    anyUsed = true;
+    target = all[0];
+  }
+  const r = await call("/api/challenge/pick", { user: u, body: { challenge_id: f1.id, player_id: target.player_id } });
+  assert.equal(r.ok, true, "flexible pick " + i + ": " + (r.error || ""));
+}
+assert.equal(anyUsed, true, "the 3-4-3 lineups ran out of defenders");
+const fend = (await call("/api/challenge/state?id=" + f1.id, { user: "2" })).challenge;
+assert.equal(fend.me.count, 11);
+assert.equal(fend.opp.count, 11);
+assert.equal(fend.status, "drafting");
 
 // ---------- عدّاد الألقاب والإطار الذهبي (محسوبين، غير مخزّنين) ----------
 await call("/api/consent", { user: "6", body: { version: "2026-11-v1" } });

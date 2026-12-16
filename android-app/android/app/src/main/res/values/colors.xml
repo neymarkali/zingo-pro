@@ -3,4 +3,5 @@
     <color name="colorPrimary">#3880ff</color>
     <color name="colorPrimaryDark">#3171e0</color>
     <color name="colorAccent">#3880ff</color>
+    <color name="zingo_notification">#E6BF4D</color>
 </resources>

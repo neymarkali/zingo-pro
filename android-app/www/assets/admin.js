@@ -53,6 +53,26 @@ export function openAdminScreen({ toast }) {
     parent.append(c);
     return c;
   };
+  // A box that opens and closes when its header is tapped. The open state is kept
+  // by key, so reloading the lists does not fold what the owner had opened.
+  const openState = {};
+  const paintFold = (head, caret, bodyWrap, key) => {
+    const open = !!openState[key];
+    bodyWrap.hidden = !open;
+    caret.textContent = open ? "▾" : "▸";
+    head.classList.toggle("open", open);
+    head.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  const foldHead = (title, sub, key) => {
+    const head = h("button", "adm-round-h");
+    head.type = "button";
+    const caret = h("span", "adm-caret", "▸");
+    head.append(caret, title);
+    if (sub) head.append(sub);
+    const bodyWrap = h("div", "adm-fold-b");
+    head.onclick = () => { openState[key] = !openState[key]; paintFold(head, caret, bodyWrap, key); };
+    return { head, caret, bodyWrap, paint: () => paintFold(head, caret, bodyWrap, key) };
+  };
   const input = (ph, type) => {
     const i = h("input", "adm-in");
     i.type = type || "text";
@@ -61,52 +81,11 @@ export function openAdminScreen({ toast }) {
   };
   const button = (label, primary) => h("button", "btn" + (primary ? " primary" : ""), label);
 
-  /* ---------- 0. prize claims ---------- */
-  const cs = section("طلبات الجوايز");
-  const cc = card(cs);
-  const cOut = h("div", "adm-list");
-  const cReload = button("تحديث الطلبات");
-  cc.append(cOut, cReload);
   const when = (t) => {
     if (!t) return "—";
     const d = new Date(Number(t) * 1000), p = (n) => String(n).padStart(2, "0");
     return p(d.getDate()) + "/" + p(d.getMonth() + 1) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
   };
-  async function loadClaims() {
-    cOut.replaceChildren(h("div", "small muted", "عم نحمّل الطلبات…"));
-    try {
-      const r = await api.admin.claims(pass);
-      cOut.replaceChildren();
-      if (!r.claims.length) cOut.append(h("div", "small muted", "ما في طلبات جوايز بعد."));
-      for (const c of r.claims) {
-        const row = h("div", "adm-claim");
-        row.append(h("div", "adm-claim-t", (c.name || c.tg) + " — مركز " + c.rank + " · " + String(c.tier).toUpperCase()));
-        const walletName = c.wallet === "sham" ? "شام كاش" : c.wallet === "syriatel" ? "سيرياتل كاش" : "بلا محفظة";
-        row.append(h("div", "adm-claim-p", (c.title || "جولة") + "\n" + (c.prize || "") + "\nالمحفظة: " + walletName + (c.wallet_no ? " · " + c.wallet_no : "") + (c.holder ? "\nالاسم على المحفظة: " + c.holder : "") + "\n" + when(c.at) + (c.status === "done" ? " · تم التسليم" : "")));
-        if (c.wallet_no) {
-          const copy = button("انسخ الرقم");
-          copy.onclick = async () => {
-            try { await navigator.clipboard.writeText(String(c.wallet_no)); say("انسخ الرقم: " + c.wallet_no); }
-            catch (e) { say("رقم المحفظة: " + c.wallet_no); }
-          };
-          row.append(copy);
-        }
-        if (c.status !== "done") {
-          const b = button("تم التسليم", true);
-          b.onclick = async () => {
-            if (!confirm("تأكيد تسليم جائزة " + (c.name || c.tg) + "؟")) return;
-            b.disabled = true;
-            try { await api.admin.claimDone(c.id, pass); say("تم تسليم جائزة " + (c.name || c.tg)); loadClaims(); }
-            catch (e) { fail(e); b.disabled = false; }
-          };
-          row.append(b);
-        }
-        cOut.append(row);
-      }
-    } catch (e) { cOut.replaceChildren(); fail(e); }
-  }
-  cReload.onclick = loadClaims;
-  loadClaims();
 
   /* ---------- 1. subscriptions ---------- */
   const gs = section("منح اشتراكات");
@@ -241,10 +220,13 @@ export function openAdminScreen({ toast }) {
     } catch (e) { fail(e); createBtn.disabled = false; }
   };
 
-  /* ---------- 3. rounds, results and settling ---------- */
-  const rs2 = section("الجولات والنتائج");
+  /* ---------- 3. rounds and results: its own foldable list ---------- */
+  const rs2 = h("div", "adm-sec");
+  body.append(rs2);
+  const rHead = foldHead(h("b", null, "الجولات والنتائج"), h("span", "small muted adm-fold-sub", "اضغط للفتح والإغلاق"), "sec:rounds");
   const list = h("div", "adm-list");
-  rs2.append(list);
+  rHead.bodyWrap.append(list);
+  rs2.append(rHead.head, rHead.bodyWrap);
   const reload = button("تحديث الجولات");
   const resetBtn = button("تصفير كل النقاط والجولات");
   resetBtn.onclick = async () => {
@@ -253,30 +235,75 @@ export function openAdminScreen({ toast }) {
     try { await api.admin.reset(pass); say("تم التصفير ✅"); loadRounds(); }
     catch (e) { fail(e); resetBtn.disabled = false; }
   };
-  rs2.append(reload, resetBtn);
+  const rTools = h("div", "adm-row");
+  rTools.append(reload, resetBtn);
+  rHead.bodyWrap.append(rTools);
+  rHead.paint();
+
+  /* ---------- 4. prizes and transfers: its own foldable box ---------- */
+  const ps = h("div", "adm-sec");
+  body.append(ps);
+  const pHead = foldHead(h("b", null, "الجوايز والحوالات"), h("span", "small muted adm-fold-sub", "اضغط للفتح والإغلاق"), "sec:prizes");
+  const prizeList = h("div", "adm-list");
+  pHead.bodyWrap.append(prizeList);
+  ps.append(pHead.head, pHead.bodyWrap);
+  pHead.paint();
 
   async function loadRounds() {
     list.replaceChildren(h("div", "small muted", "عم نحمّل الجولات…"));
+    prizeList.replaceChildren(h("div", "small muted", "عم نحمّل الجوايز…"));
     try {
       const r = await api.admin.rounds(pass);
       list.replaceChildren();
-      if (!r.rounds.length) list.append(h("div", "small muted", "ما في جولات بعد."));
-      for (const rnd of r.rounds) list.append(roundCard(rnd));
-    } catch (e) { list.replaceChildren(); fail(e); }
+      prizeList.replaceChildren();
+      if (!r.rounds.length) {
+        list.append(h("div", "small muted", "ما في جولات بعد."));
+        prizeList.append(h("div", "small muted", "ما في جوائز بعد."));
+      }
+      for (const rnd of r.rounds) {
+        list.append(roundCard(rnd));
+        prizeList.append(prizeCard(rnd));
+      }
+    } catch (e) { list.replaceChildren(); prizeList.replaceChildren(); fail(e); }
   }
 
   function roundCard(rnd) {
     const c = h("div", "card adm-round");
-    const head = h("div", "row");
-    head.append(h("b", "grow", rnd.title));
-    head.append(h("span", "badge " + (rnd.status === "settled" ? "done" : ""), rnd.tier.toUpperCase() + " · " + (rnd.status === "settled" ? "معتمدة" : "مفتوحة")));
-    c.append(head);
     const pending = rnd.matches.filter((m) => m.hg == null || m.ag == null);
-    c.append(h("div", "small muted", rnd.players + " مشارك · " + rnd.matches.length + " مباراة · باقي " + pending.length));
+    const headInfo = foldHead(
+      h("b", "grow", rnd.title),
+      h("span", "badge " + (rnd.status === "settled" ? "done" : ""), rnd.tier.toUpperCase() + " · " + (rnd.status === "settled" ? "معتمدة" : "مفتوحة")),
+      "round:" + rnd.id
+    );
+    headInfo.head.append(h("span", "small muted adm-fold-sub", rnd.players + " مشارك · " + rnd.matches.length + " مباراة · باقي " + pending.length + (rnd.ends_at ? " · تنتهي " + when(rnd.ends_at) : "")));
+    const b = headInfo.bodyWrap;
+    headInfo.paint();
+    c.append(headInfo.head, headInfo.bodyWrap);
 
+    // list of results as they are saved so far
+    if (rnd.status === "settled" && rnd.top && rnd.top.length) {
+      const win = h("div", "adm-list");
+      win.append(h("div", "small muted", "النتيجة النهائية والفائزون"));
+      for (const w of rnd.top) win.append(h("div", "adm-item-t", "مركز " + w.rank + " — " + w.name + " · " + w.points + " نقطة"));
+      if (rnd.total_goals != null) win.append(h("div", "small muted", "مجموع أهداف الجولة: " + rnd.total_goals));
+      b.append(win);
+    }
+    const doneMs = rnd.matches.filter((m) => m.hg != null && m.ag != null);
+    if (doneMs.length) {
+      const resBox = h("div", "adm-list");
+      resBox.append(h("div", "small muted", "النتائج (" + doneMs.length + ")"));
+      for (const m of doneMs) resBox.append(h("div", "adm-match", m.home + " " + m.hg + " - " + m.ag + " " + m.away + " · " + when(m.kickoff)));
+      b.append(resBox);
+    }
+
+    // matches grouped by Damascus day, so a long round is easy to read
+    let lastDay = "";
     for (const m of rnd.matches) {
+      const dayLabel = new Date(Number(m.kickoff) * 1000).toLocaleDateString("ar-SY", { weekday: "long", day: "2-digit", month: "2-digit", timeZone: "Asia/Damascus" });
+      if (dayLabel !== lastDay) { lastDay = dayLabel; b.append(h("div", "small muted", "📅 " + dayLabel)); }
       const row = h("div", "adm-match");
       row.append(h("div", "grow", m.home + " — " + m.away));
+      row.append(h("div", "small muted", when(m.kickoff)));
       const hg = input("0", "number"); hg.value = m.hg == null ? "" : m.hg;
       const ag = input("0", "number"); ag.value = m.ag == null ? "" : m.ag;
       hg.className = "adm-score"; ag.className = "adm-score";
@@ -290,7 +317,31 @@ export function openAdminScreen({ toast }) {
         } catch (e) { fail(e); save.disabled = false; }
       };
       row.append(hg, ag, save);
-      c.append(row);
+      b.append(row);
+    }
+
+    if (rnd.status === "open") {
+      b.append(h("div", "small muted", "ضيف مباراة لهالجولة:"));
+      const addRow = h("div", "adm-row");
+      const homeI = input("الفريق الأول");
+      const awayI = input("الفريق الثاني");
+      const whenI = input("", "datetime-local");
+      whenI.title = "موعد انطلاق المباراة";
+      const addBtn = button("➕ ضيف مباراة");
+      addBtn.onclick = async () => {
+        if (!homeI.value.trim() || !awayI.value.trim() || !whenI.value) { say("املأ الفريقين والوقت."); return; }
+        addBtn.disabled = true;
+        try {
+          await api.admin.addMatch({
+            round_id: rnd.id, home: homeI.value.trim(), away: awayI.value.trim(),
+            kickoff: Math.floor(new Date(whenI.value).getTime() / 1000),
+          }, pass);
+          say("انضافت المباراة للجولة ✅");
+          loadRounds();
+        } catch (e) { fail(e); addBtn.disabled = false; }
+      };
+      addRow.append(homeI, awayI, whenI, addBtn);
+      b.append(addRow);
     }
 
     const acts = h("div", "adm-row");
@@ -319,7 +370,61 @@ export function openAdminScreen({ toast }) {
       catch (e) { fail(e); }
     };
     acts.append(auto, settle, del);
-    c.append(acts);
+    b.append(acts);
+    return c;
+  }
+
+  function prizeCard(rnd) {
+    const c = h("div", "card adm-round adm-prize");
+    const claims = rnd.claims || [];
+    const headInfo = foldHead(
+      h("b", "grow", "جوائز " + rnd.title),
+      h("span", "badge " + (rnd.status === "settled" ? "done" : ""), rnd.tier.toUpperCase() + " · " + claims.length + " طلب"),
+      "prize:" + rnd.id
+    );
+    headInfo.head.append(h("span", "small muted adm-fold-sub", (rnd.pool ? "الجمع " + rnd.pool + " · " : "") + (rnd.status === "settled" ? "معتمدة" : "مفتوحة")));
+    headInfo.paint();
+    c.append(headInfo.head, headInfo.bodyWrap);
+    const b = headInfo.bodyWrap;
+
+    // prizes of this round (what the top three win; settled rounds show the money)
+    const prizeBox = h("div", "adm-list");
+    prizeBox.append(h("div", "small muted", "الجوائز"));
+    const lines = rnd.prize_lines || [];
+    if (!lines.length) prizeBox.append(h("div", "small muted", "ما في جوائز محددة لهالجولة."));
+    for (const line of lines) prizeBox.append(h("div", "adm-item-t", line));
+    b.append(prizeBox);
+
+    // prize requests and transfers of this round
+    const clBox = h("div", "adm-list");
+    clBox.append(h("div", "small muted", "طلبات الجوايز والحوالات (" + claims.length + ")"));
+    if (!claims.length) clBox.append(h("div", "small muted", "ما في طلبات لهالجولة."));
+    for (const cl of claims) {
+      const row = h("div", "adm-claim");
+      row.append(h("div", "adm-claim-t", (cl.name || cl.tg) + " — مركز " + cl.rank + " · " + String(cl.tier).toUpperCase()));
+      const walletName = cl.wallet === "sham" ? "شام كاش" : cl.wallet === "syriatel" ? "سيرياتل كاش" : "بلا محفظة";
+      row.append(h("div", "adm-claim-p", (cl.prize || "") + "\nالمحفظة: " + walletName + (cl.wallet_no ? " · " + cl.wallet_no : "") + (cl.holder ? "\nالاسم على المحفظة: " + cl.holder : "") + "\n" + when(cl.at) + (cl.status === "done" ? " · تم التسليم" : "")));
+      if (cl.wallet_no) {
+        const copy = button("انسخ الرقم");
+        copy.onclick = async () => {
+          try { await navigator.clipboard.writeText(String(cl.wallet_no)); say("انسخ الرقم: " + cl.wallet_no); }
+          catch (e) { say("رقم المحفظة: " + cl.wallet_no); }
+        };
+        row.append(copy);
+      }
+      if (cl.status !== "done") {
+        const done = button("تم التسليم", true);
+        done.onclick = async () => {
+          if (!confirm("تأكيد تسليم جائزة " + (cl.name || cl.tg) + "؟")) return;
+          done.disabled = true;
+          try { await api.admin.claimDone(cl.id, pass); say("تم تسليم جائزة " + (cl.name || cl.tg)); loadRounds(); }
+          catch (e) { fail(e); done.disabled = false; }
+        };
+        row.append(done);
+      }
+      clBox.append(row);
+    }
+    b.append(clBox);
     return c;
   }
 

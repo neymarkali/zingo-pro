@@ -8,9 +8,10 @@ import { hasProvider, syncFixtures, prepareLineups, syncRatings, providerMatch, 
 
 export const CHALLENGE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS z_cmatches (
-    id INTEGER PRIMARY KEY, league TEXT, home TEXT NOT NULL, away TEXT NOT NULL,
+    id INTEGER PRIMARY KEY, league TEXT, league_id INTEGER, country_code TEXT, country_name TEXT,
+    home TEXT NOT NULL, away TEXT NOT NULL,
     home_logo TEXT, away_logo TEXT, home_id INTEGER, away_id INTEGER,
-    kickoff INTEGER NOT NULL, state TEXT, hg INTEGER, ag INTEGER,
+    kickoff INTEGER NOT NULL, state TEXT, clock INTEGER, hg INTEGER, ag INTEGER,
     lineups_at INTEGER, ratings_at INTEGER, updated_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS z_challenges (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -133,6 +134,20 @@ async function lineupsPosted(env, matchId) {
 }
 
 // A challenge can point at an admin round match or at a real provider match.
+// Small match summary for the challenge list (team names, league, score).
+async function matchBrief(env, ch) {
+  try {
+    if (ch.src === "cmatch") {
+      const m = await env.DB.prepare("SELECT home, away, league, hg, ag FROM z_cmatches WHERE id=?").bind(ch.match_id).first();
+      if (m) return { home: m.home, away: m.away, league: m.league || "", hg: m.hg, ag: m.ag };
+    } else {
+      const m = await env.DB.prepare("SELECT m.home, m.away, m.hg, m.ag, r.title AS league FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?").bind(ch.match_id).first();
+      if (m) return { home: m.home, away: m.away, league: m.league || "", hg: m.hg, ag: m.ag };
+    }
+  } catch (e) { /* a missing match never hides the challenge */ }
+  return null;
+}
+
 async function matchOf(env, ch) {
   if (ch.src === "cmatch") {
     const m = await providerMatch(env, ch.match_id);
@@ -151,6 +166,16 @@ async function insertPick(env, ch, tg, pickNo, p, isAuto) {
   await env.DB.prepare("UPDATE z_challenges SET turn_started_at=? WHERE id=?").bind(now(), ch.id).run();
 }
 
+// The next pick asks for a position from PICK_ORDER. Real lineups do not always
+// hold enough players of that position (a 3-4-3 has six defenders for eight DEF
+// slots), so when that position runs out any remaining starter is allowed.
+function poolFor(rows, picks, need) {
+  const taken = new Set(picks.map((p) => String(p.player_id)));
+  const starters = rows.filter((r) => Number(r.starter) === 1 && !taken.has(String(r.player_id)));
+  const same = starters.filter((r) => normPos(r.position) === need);
+  return same.length ? { need, pool: same } : { need: "ANY", pool: starters };
+}
+
 // If the player on the clock let the 10 seconds run out, pick for them at random.
 async function autoPlay(env, ch) {
   const starters = (await lineupRows(env, ch.match_id)).filter((r) => Number(r.starter) === 1);
@@ -164,10 +189,8 @@ async function autoPlay(env, ch) {
     if (mine.length >= 11) break;
     const startedAt = ch.turn_started_at || now();
     if (now() - startedAt < PICK_SECONDS) break;
-    const taken = new Set(picks.map((p) => String(p.player_id)));
     const need = PICK_ORDER[mine.length];
-    let pool = starters.filter((r) => normPos(r.position) === need && !taken.has(String(r.player_id)));
-    if (!pool.length) pool = starters.filter((r) => !taken.has(String(r.player_id)));
+    const { pool } = poolFor(starters, picks, need);
     if (!pool.length) break;
     const chosen = pool[Math.floor(Math.random() * pool.length)];
     await insertPick(env, ch, side === "a" ? ch.a_tg : ch.b_tg, mine.length + 1, chosen, true);
@@ -238,6 +261,8 @@ async function advance(env, ch) {
   }
   // the draft must be finished and locked before kickoff
   if (ch.status === "drafting" && now() >= Number(ch.kickoff)) return cancel(env, ch, "match_started");
+  // No stored lineups means nobody can pick: close the room instead of leaving it stuck.
+  if (ch.status === "drafting" && !(await lineupsPosted(env, ch.match_id))) return cancel(env, ch, "no_lineup");
   if (ch.status === "waiting" || ch.status === "drafting") {
     // The XI may be the predicted one, so keep the challenge alive until the match is
     // about to start; earlier cancels just because the official lineup is not out yet.
@@ -292,7 +317,9 @@ async function view(env, user, ch) {
   const nextNeed = (() => {
     const t = turnSide(picks);
     const mine = picks.filter((p) => p.tg === (t === "a" ? ch.a_tg : ch.b_tg));
-    return mine.length < 11 ? PICK_ORDER[mine.length] : null;
+    if (mine.length >= 11) return null;
+    const top = rows.filter((r) => Number(r.starter) === 1);
+    return poolFor(top, picks, PICK_ORDER[mine.length]).need;
   })();
   const myPicks = picks.filter((p) => String(p.tg) === String(myTg));
   return json({
@@ -333,14 +360,45 @@ async function options(env) {
     const sync = await syncFixtures(env, 2);
     if (sync.error) providerError = sync.error;
     else if (!sync.imported && !sync.cached) providerError = "no_fixtures";
-    for (const m of await providerUpcoming(env, 20)) {
+    const upcoming = await providerUpcoming(env, 20);
+    // Fill lineups for the next few matches (throttled: one sweep per 30 minutes,
+    // three matches at most), so the list shows which match is really ready to play.
+    let sweep = false;
+    if (upcoming.length) {
+      try {
+        const r = await env.DB.prepare("SELECT v FROM z_meta WHERE k='ch_sweep'").first();
+        if (now() - (r ? Number(r.v) || 0 : 0) >= 1800) {
+          await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('ch_sweep',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(String(now())).run();
+          sweep = true;
+        }
+      } catch (e) { /* best effort */ }
+    }
+    let swept = 0;
+    for (const m of upcoming) {
       const cnt = (await env.DB.prepare(
         "SELECT team, SUM(starter) AS n FROM z_match_lineups WHERE match_id=? GROUP BY team"
       ).bind(m.id).all()).results || [];
-      const ready = cnt.filter((x) => Number(x.n) >= 11).length >= 2;
+      let ready = cnt.filter((x) => Number(x.n) >= 11).length >= 2;
+      let tried = false;
+      if (!ready && sweep && swept < 3) {
+        swept++;
+        tried = true;
+        await prepareLineups(env, m).catch(() => {});
+        ready = await lineupsPosted(env, m.id);
+      }
+      // checked = we looked for this match's lineups in the last day and found none
+      let checked = false;
+      if (!ready) {
+        if (tried) checked = true;
+        else {
+          const row = await env.DB.prepare("SELECT lineups_at FROM z_cmatches WHERE id=?").bind(m.id).first();
+          const at = row ? Number(row.lineups_at) || 0 : 0;
+          checked = at > 0 && now() - at < 86400;
+        }
+      }
       out.push({
         id: m.id, src: "cmatch", home: m.home, away: m.away, kickoff: Number(m.kickoff), round: m.league,
-        home_logo: m.home_logo, away_logo: m.away_logo, lineups_ready: ready,
+        home_logo: m.home_logo, away_logo: m.away_logo, lineups_ready: ready, lineups_checked: checked,
       });
     }
   }
@@ -368,6 +426,7 @@ async function create(env, user, b) {
     src = "cmatch";
     kickoff = Number(cm.kickoff);
     if (kickoff < now() + MIN_CREATE_BEFORE) return fail("match_closed", 409);
+    await prepareLineups(env, cm).catch(() => {});
   } else {
     const m = await env.DB.prepare(
       "SELECT m.*, r.status AS round_status FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE m.id=?"
@@ -377,13 +436,14 @@ async function create(env, user, b) {
     id = m.id;
     kickoff = Number(m.kickoff);
   }
+  // A room needs both starting elevens; otherwise the draft cannot start.
+  if (!(await lineupsPosted(env, id))) return fail("lineups_unavailable", 409);
   const cod = code6();
   const lineupDeadline = kickoff - LINEUP_DEADLINE;
   try {
     const r = await env.DB.prepare(
       "INSERT INTO z_challenges (match_id,src,code,a_tg,status,created_at,kickoff,lineup_deadline) VALUES (?,?,?,?,'waiting',?,?,?)"
     ).bind(id, src, cod, user.id, now(), kickoff, lineupDeadline).run();
-    if (cm) await prepareLineups(env, cm).catch(() => {});
     return json({ ok: true, id: r.meta.last_row_id, code: cod });
   } catch (e) {
     if (String(e).includes("UNIQUE")) return fail("try_again", 409);
@@ -399,6 +459,11 @@ async function join(env, user, b) {
   if (String(ch.a_tg) === String(user.id)) return fail("own_challenge", 409);
   if (ch.status === "waiting") {
     if (now() >= Number(ch.kickoff)) return fail("match_started", 409);
+    if (ch.src === "cmatch" && hasProvider(env)) {
+      const cm = await providerMatch(env, ch.match_id);
+      if (cm) await prepareLineups(env, cm).catch(() => {});
+    }
+    if (!(await lineupsPosted(env, ch.match_id))) return fail("lineups_unavailable", 409);
     await env.DB.prepare("UPDATE z_challenges SET b_tg=?, status='drafting', started_at=?, turn_started_at=? WHERE id=? AND status='waiting'")
       .bind(user.id, now(), now(), ch.id).run();
     ch = await load(env, ch.id);
@@ -446,7 +511,12 @@ async function pick(env, user, b) {
   const row = rows.find((r) => String(r.player_id) === String(b.player_id));
   if (!row) return fail("player_not_found", 404);
   if (!Number(row.starter)) return fail("not_starting", 409);
-  if (normPos(row.position) !== need) return fail("wrong_position", 409);
+  // the required position is enforced while it still has a free player; once it
+  // runs out (a real XI is not always 4-3-3) any remaining starter is accepted
+  if (normPos(row.position) !== need) {
+    const stillFree = rows.some((r) => Number(r.starter) === 1 && normPos(r.position) === need && !picks.some((p) => String(p.player_id) === String(r.player_id)));
+    if (stillFree) return fail("wrong_position", 409);
+  }
   if (picks.some((p) => String(p.player_id) === String(row.player_id))) return fail("player_taken", 409);
   try {
     await insertPick(env, ch, side === "a" ? ch.a_tg : ch.b_tg, mine.length + 1, row, false);
@@ -513,9 +583,12 @@ async function list(env, user) {
     const fresh = await advance(env, ch);
     const other = String(fresh.a_tg) === String(user.id) ? fresh.b_tg : fresh.a_tg;
     const p = other ? await env.DB.prepare("SELECT name FROM z_players WHERE tg=?").bind(other).first() : null;
+    const mb = await matchBrief(env, fresh);
     out.push({
       id: fresh.id, code: fresh.code, status: fresh.status, cancel_reason: fresh.cancel_reason || null,
       match_id: fresh.match_id, kickoff: Number(fresh.kickoff), side: sideOf(fresh, user.id),
+      home: mb ? mb.home : null, away: mb ? mb.away : null, league: mb ? mb.league : null,
+      hg: mb ? mb.hg : null, ag: mb ? mb.ag : null, created_at: Number(fresh.created_at) || null,
       opp_name: p ? p.name : null,
       mine: fresh.status === "settled" ? (sideOf(fresh, user.id) === "a" ? fresh.a_total : fresh.b_total) : null,
       opp: fresh.status === "settled" ? (sideOf(fresh, user.id) === "a" ? fresh.b_total : fresh.a_total) : null,

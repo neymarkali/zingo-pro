@@ -100,6 +100,35 @@ async function main() {
       .toFile(path.join(RES, dirName, "splash.png"));
   }
 
+  // ---- notification icon: white ZINGO mark with transparent background (Android
+  // shows only the alpha shape, tinted by the app's gold accent) ----
+  const STAT = { mdpi: 24, hdpi: 36, xhdpi: 48, xxhdpi: 72, xxxhdpi: 96 };
+  const src = await sharp(SRC).resize(1024, 1024, { fit: "cover" }).raw().toBuffer({ resolveWithObject: true });
+  const raw = src.data, ch = src.info.channels;
+  let minX = 1024, minY = 1024, maxX = 0, maxY = 0;
+  const silhouette = Buffer.alloc(1024 * 1024 * 4);
+  for (let y = 0; y < 1024; y++) for (let x = 0; x < 1024; x++) {
+    const i = (y * 1024 + x) * ch;
+    const lum = 0.299 * raw[i] + 0.587 * raw[i + 1] + 0.114 * raw[i + 2];
+    const a = lum < 70 ? 0 : lum > 150 ? 255 : Math.round(((lum - 70) * 255) / 80);
+    if (!a) continue;
+    const o = (y * 1024 + x) * 4;
+    silhouette[o] = 255; silhouette[o + 1] = 255; silhouette[o + 2] = 255; silhouette[o + 3] = a;
+    if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  const bw = maxX - minX + 1, bh = maxY - minY + 1;
+  const side = Math.max(bw, bh), pad = Math.round(side * 0.06);
+  const box = side + 2 * pad;
+  const mark = await sharp(silhouette, { raw: { width: 1024, height: 1024, channels: 4 } })
+    .extract({ left: minX, top: minY, width: bw, height: bh })
+    .extend({ top: pad + Math.round((side - bh) / 2), bottom: pad + Math.round((side - bh) / 2), left: pad + Math.round((side - bw) / 2), right: pad + Math.round((side - bw) / 2), background: { r: 255, g: 255, b: 255, alpha: 0 } })
+    .png().toBuffer();
+  for (const [d, size] of Object.entries(STAT)) {
+    const dir = path.join(RES, `drawable-${d}`);
+    await fs.mkdir(dir, { recursive: true });
+    await sharp(mark).resize(size, size).png().toFile(path.join(dir, "ic_stat_icon.png"));
+  }
+
   // ---- in-app copies (boot screen + browser tab) ----
   await sharp(master).resize(192, 192).png().toFile(path.join(ROOT, "www/assets/icon.png"));
   await sharp(master).resize(512, 512).png().toFile(path.join(ROOT, "assets/icon-512.png"));

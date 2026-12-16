@@ -1,6 +1,7 @@
 /* ZINGO standalone app — screens and state. No Telegram objects are touched here. */
 import { API_BASE, ApiError, adoptToken, adminPass, api, errorText, load, otherAccounts, phoneLogin, phoneStart, store, storedId, useAccount } from "./api.js";
 import { openAdminScreen } from "./admin.js";
+import { mountChallenge } from "./challenge.js";
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -14,6 +15,7 @@ const esc = (s) => String(s == null ? "" : s);
 const S = {
   tier: "free",
   tab: "matches",
+  rankView: "ranking",
   me: null,
   round: null,
   ranking: null,
@@ -209,6 +211,8 @@ Push && Push.addListener("pushNotificationActionPerformed", (a) => {
   if (data.screen === "matches") switchTab("matches");
   if (data.screen === "ranking") switchTab("ranking");
   if (data.screen === "champions") switchTab("champions");
+  if (data.screen === "challenge") switchTab("challenge");
+  if (data.screen === "live") switchTab("live");
   if (data.screen === "me") switchTab("me");
 });
 let notifId = 1;
@@ -219,7 +223,7 @@ async function notify(title, body) {
   try {
     await Local.requestPermissions();
     await Local.schedule({
-      notifications: [{ id: notifId++, title, body, schedule: { at: new Date(Date.now() + 1200) }, smallIcon: "ic_stat_icon" }],
+      notifications: [{ id: notifId++, title, body, schedule: { at: new Date(Date.now() + 1200) }, smallIcon: "ic_stat_icon", iconColor: "#E6BF4D", largeIcon: "res://ic_launcher" }],
     });
   } catch {
     /* permission denied: the in-app toast already showed it */
@@ -235,7 +239,7 @@ async function remindLock(round) {
       notifications: [{
         id: 900 + round.id, title: "بعد نص ساعة يقفل التوقع",
         body: round.title + " — كمّل توقعاتك قبل القفل ⚽",
-        schedule: { at },
+        schedule: { at }, smallIcon: "ic_stat_icon", iconColor: "#E6BF4D", largeIcon: "res://ic_launcher",
       }],
     });
   } catch { /* best effort */ }
@@ -293,6 +297,34 @@ function checkFrameUnlocks() {
   store.set("seen_level", lvl);
 }
 
+/* ---------- phone back button: one step back, double press to exit ---------- */
+const AppPlugin = (typeof window !== "undefined" && window.Capacitor && window.Capacitor.Plugins)
+  ? window.Capacitor.Plugins.App
+  : null;
+let backPressedAt = 0;
+function goBackOneStep() {
+  // close the top sheet first (match details, wheel, settings, admin login)
+  const sheets = document.querySelectorAll(".sheet");
+  if (sheets.length) { sheets[sheets.length - 1].remove(); return true; }
+  // then the admin panel
+  const adm = document.querySelector(".adm");
+  if (adm) { adm.remove(); return true; }
+  // any other tab goes back to the main matches screen
+  if (S.tab !== "matches") { switchTab("matches"); return true; }
+  return false;
+}
+if (AppPlugin && AppPlugin.addListener) {
+  AppPlugin.addListener("backButton", () => {
+    if (goBackOneStep()) return;
+    if (Date.now() - backPressedAt < 2000) {
+      try { AppPlugin.exitApp(); } catch (e) {}
+      return;
+    }
+    backPressedAt = Date.now();
+    toast("اضغط رجوع مرة تانية للخروج");
+  });
+}
+
 /* ---------- boot screen ---------- */
 let bootDone = false;
 function hideBoot() {
@@ -322,7 +354,7 @@ async function boot() {
       S.tier = tr;
       document.querySelectorAll(".tier").forEach((x) => x.classList.toggle("on", x.dataset.tier === tr));
     }
-    if (s && ["matches", "ranking", "champions", "me"].includes(s)) {
+    if (s && ["matches", "ranking", "champions", "me", "challenge", "live"].includes(s)) {
       S.tab = s;
       document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === s));
     }
@@ -364,7 +396,7 @@ async function refresh(silent) {
   if (!silent) net(navigator.onLine);
   if (!tierOpen(S.tier)) { S.round = null; S.ranking = null; render(); return; }
   const tasks = [];
-  tasks.push(load("round:" + S.tier, () => api.round(S.tier)).then((r) => { S.round = r.data; if (r.stale) S.stale = true; }));
+  tasks.push(load("round:" + S.tier, () => api.round(S.tier)).then((r) => { S.round = r.data; if (r.stale) S.stale = true; S.liveAt = Math.floor(Date.now() / 1000); }));
   if (S.tab === "ranking" || S.tab === "matches") {
     tasks.push(load("ranking:" + S.tier, () => api.ranking(S.tier)).then((r) => { S.ranking = r.data; }));
     tasks.push(loadClaims());
@@ -373,8 +405,8 @@ async function refresh(silent) {
   if (S.tab === "matches") tasks.push(api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {}));
   if (S.tab === "ranking") tasks.push(api.leagues().then((d) => { S.leagues = d.leagues || []; }).catch(() => {}));
   if (S.tab === "me") tasks.push(api.settings().then((d) => { S.settings = d; }).catch(() => {}));
-  if (S.tab === "champions") {
-    // each competition has its own hall of fame
+  if (S.tab === "ranking" || S.tab === "champions") {
+    // each competition has its own hall of fame; the ranking tab carries the «أبطال» toggle too
     tasks.push(load("champions:" + S.tier, () => api.champions(8, S.tier)).then((r) => { S.champions = r.data; }));
   }
   const done = await Promise.allSettled(tasks);
@@ -387,10 +419,25 @@ async function refresh(silent) {
   const round = S.round && S.round.round;
   if (round) {
     remindLock(round);
-    const seen = store.get("seen-round");
-    if (round.status === "settled" && (!seen || !seen.data || seen.data.id !== round.id)) {
-      store.set("seen-round", { id: round.id });
+    // one finished-round alert per tier, and only once even when FREE and PRO
+    // finish together with the same title and total goals
+    const seenAll = store.get("seen-round:all");
+    const seenIds = (seenAll && Array.isArray(seenAll.data) && seenAll.data) || [];
+    // carry the old single key over, so a round already seen does not pop up again
+    const legacy = store.get("seen-round");
+    if (legacy && legacy.data && legacy.data.id != null && !seenIds.includes(legacy.data.id)) seenIds.push(legacy.data.id);
+    const last = store.get("round-notif");
+    const lastAt = (last && last.at) || 0;
+    const lastD = (last && last.data) || {};
+    const sameRecent = Date.now() - lastAt < 6 * 3600 * 1000 && lastD.title === round.title && lastD.goals === round.total_goals;
+    if (round.status === "settled" && !seenIds.includes(round.id) && !sameRecent) {
       notify("خلصت " + round.title, "مجموع الأهداف: " + (round.total_goals == null ? "—" : round.total_goals) + " · شوف ترتيبك 🏆");
+    }
+    if (round.status === "settled" && !seenIds.includes(round.id)) {
+      seenIds.push(round.id);
+      if (seenIds.length > 30) seenIds.splice(0, seenIds.length - 30);
+      store.set("seen-round:all", seenIds);
+      store.set("round-notif", { title: round.title, goals: round.total_goals });
     }
   }
 }
@@ -511,17 +558,39 @@ function showOnboard(me) {
 
 /* ---------- screens ---------- */
 function render() {
-  const lvl = (S.me && S.me.level && S.me.level.level) || 1;
   syncAdminBtn();
+  if (S.tab !== "matches") stopLiveReload();
   const screen = $("#screen");
+  // «حسابي»، «التحدي» و«المباشر» ما بيستنوا جولة: بيبينوا حتى قبل ما تنزل المباريات
+  const own = S.tab === "me" || S.tab === "challenge" || S.tab === "live";
+  // keep the current screen until data arrives, so switching tabs never flashes empty
+  if (!own && !S.round && !S.ranking && !S.champions) return;
   screen.replaceChildren();
-  // «حسابي» reads the player, not the round: it must open even with no matches yet
-  if (!S.round && !S.ranking && !S.champions && S.tab !== "me") return;
+  if (!S.round && !S.ranking && !S.champions && !own) return;
   if (S.stale) screen.append(el("p", "muted small", "بتشوف آخر نسخة محفوظة — في مشكلة بالاتصال."));
   if (S.tab === "matches") { if (tierOpen(S.tier)) renderMatches(screen); else renderTierLock(screen); }
   if (S.tab === "ranking") { if (tierOpen(S.tier)) renderRanking(screen); else renderTierLock(screen); }
   if (S.tab === "champions") renderChampions(screen);
+  if (S.tab === "challenge") mountChallenge(screen, { toast });
+  if (S.tab === "live") renderLive(screen);
   if (S.tab === "me") renderMe(screen);
+}
+
+/* «المباشر»: تاب جاهز، والمحتوى بينزل عليه أول ما يصير في شي نعرضه */
+function renderLive(screen) {
+  const wrap = el("div", "lv-page");
+  const hero = el("section", "lv-hero");
+  const badge = el("span", "lv-badge");
+  badge.append(el("i"), document.createTextNode("LIVE"));
+  hero.append(badge);
+  hero.append(el("h2", "lv-title", "المباشر"));
+  hero.append(el("p", "lv-sub", "كل ما يخص المباريات المباشرة والنتائج لحظة بلحظة رح يطلع هون."));
+  const soon = el("div", "lv-soon");
+  soon.append(el("span", "lv-soon-tag", "قريباً"));
+  soon.append(el("span", "lv-soon-txt", "عم نجهزها — خليك قريب"));
+  hero.append(soon);
+  wrap.append(hero);
+  screen.append(wrap);
 }
 
 const fmtTime = (ts) => new Date(ts * 1000).toLocaleString("ar", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -561,18 +630,86 @@ function worldCard() {
   return card;
 }
 
+let cdTimer = null;
+function stopCountdown() { if (cdTimer) { clearInterval(cdTimer); cdTimer = null; } }
+// While a match of the open round is in play, the round screen asks for fresh scores
+// (live state, minute, half time, full time) once a minute.
+let liveReload = null;
+function stopLiveReload() { if (liveReload) { clearInterval(liveReload); liveReload = null; } }
+const liveKind = (m) => {
+  const st = String((m.live && m.live.state) || "");
+  if (m.result || /finish|awarded/i.test(st)) return "ft";
+  if (/half.?time|break.?time/i.test(st)) return "ht";
+  if (/first half|second half|extra time|penalt|in progress|live/i.test(st)) return "live";
+  return "";
+};
+// the minute text ticks on the phone between two refreshes
+setInterval(() => {
+  if (document.hidden) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  document.querySelectorAll(".live-clock").forEach((n) => {
+    const base = Number(n.dataset.base) || 0;
+    const at = Number(n.dataset.at) || nowSec;
+    const mins = base + Math.max(0, Math.floor((nowSec - at) / 60));
+    n.textContent = Math.min(mins, 130) + "'";
+  });
+}, 15000);
+function startCountdown(node, targetSec, onDone) {
+  stopCountdown();
+  const fmt = (sec) => {
+    const s = Math.max(0, Math.floor(sec));
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+    const p = (n) => String(n).padStart(2, "0");
+    return (d > 0 ? d + " يوم " : "") + p(h) + ":" + p(m) + ":" + p(x);
+  };
+  const paint = () => { node.textContent = fmt(Number(targetSec) - Math.floor(Date.now() / 1000)); };
+  paint();
+  cdTimer = setInterval(() => {
+    paint();
+    if (Number(targetSec) <= Math.floor(Date.now() / 1000)) {
+      stopCountdown();
+      if (onDone) onDone();
+    }
+  }, 1000);
+}
+// After a round ends the matches leave the list: the champion and a countdown stay.
+function nextRoundCard(screen, nextStart, champion) {
+  const card = el("div", "card finish-card");
+  if (champion && champion.name) {
+    card.append(el("div", "finish-crown", "👑"));
+    card.append(el("div", "finish-kicker", "بطل الجولة"));
+    card.append(el("div", "finish-name", champion.name));
+    card.append(el("div", "finish-pts", champion.points + " نقطة"));
+  } else {
+    card.append(el("div", "finish-kicker", "خلصت الجولة"));
+  }
+  const wrap = el("div", "finish-next");
+  wrap.append(el("div", "finish-next-k", "الجولة الجديدة بتبلش بعد"));
+  const cd = el("div", "finish-cd", "—");
+  wrap.append(cd);
+  if (nextStart) wrap.append(el("div", "small muted", "الانطلاق: " + fmtTime(nextStart)));
+  card.append(wrap);
+  screen.append(card);
+  if (nextStart) startCountdown(cd, nextStart, () => {
+    if (S._cdReloadFor === nextStart) return;
+    S._cdReloadFor = nextStart;
+    refresh(true);
+  });
+}
+
 function renderMatches(screen) {
+  stopCountdown();
+  stopLiveReload();
   const r = S.round && S.round.round;
-  if (!r) {
-    screen.append(el("div", "empty", "ما في جولة بهالفئة حالياً."));
+  if (!r || r.status === "settled") {
+    const nextStart = (S.round && S.round.next_start) || (r && r.next_start) || null;
+    nextRoundCard(screen, nextStart, r && r.status === "settled" ? r.champion : null);
     return;
   }
   screen.append(worldCard());
-  if (!r) {
-    screen.append(el("div", "empty", "ما في جولة بهالفئة حالياً."));
-    return;
-  }
   const head = el("div", "card round round-hero");
+  head.style.visibility = "hidden"; // الجولة مخفية، ومكانها فاضي متل ما هو
   const top = el("div", "row");
   top.append(el("strong", null, r.title));
   top.append(el("span", "badge " + (r.status === "settled" ? "done" : r.locked ? "live" : ""), r.status === "settled" ? "خلصت" : r.locked ? "مقفلة" : "مفتوحة"));
@@ -583,7 +720,7 @@ function renderMatches(screen) {
   head.append(meta);
   screen.append(head);
 
-  const total = el("div", "card total-card");
+  const total = el("div", "card total-card compact");
   total.append(el("div", "muted small total-caption", "توقع مجموع أهداف الجولة (الأقرب بياخد نقاط)"));
   const trow = el("div", "total");
   const inp = el("input");
@@ -610,12 +747,22 @@ function renderMatches(screen) {
   trow.append(inp, saveT);
   total.append(trow);
   if (S.round.total && S.round.total.points != null) total.append(el("div", "saved", "نقاطك بالتوقع: " + S.round.total.points));
-  screen.append(total);
 
-  // a match that ended (and was scored) drops to the bottom; the next one takes its place on top
-  const ms = [...S.round.matches].sort((a, b) => (a.result ? 1 : 0) - (b.result ? 1 : 0) || a.kickoff - b.kickoff || a.id - b.id);
+  // matches are grouped by day (Damascus time) in kickoff order, so a long round with
+  // many matches is easy to follow and nothing is missed
+  const ms = [...S.round.matches].sort((a, b) => a.kickoff - b.kickoff || a.id - b.id);
   screen.append(el("div", "section-title matches-heading", "💎 المباريات (" + ms.length + ")"));
-  for (const m of ms) screen.append(matchCard(m));
+  let lastDay = "";
+  for (const m of ms) {
+    const day = new Date(Number(m.kickoff) * 1000).toLocaleDateString("ar-SY", { weekday: "long", day: "2-digit", month: "2-digit", timeZone: "Asia/Damascus" });
+    if (day !== lastDay) { lastDay = day; screen.append(el("div", "day-head", "📅 " + day)); }
+    screen.append(matchCard(m));
+  }
+  screen.append(total);
+  // refresh once a minute while any match is live or at half time
+  if (ms.some((m) => ["live", "ht"].includes(liveKind(m)))) {
+    liveReload = setInterval(() => { if (!document.hidden && S.tab === "matches") refresh(true); }, 60000);
+  }
 }
 
 function pickOf(m) {
@@ -625,16 +772,44 @@ function pickOf(m) {
 
 function matchCard(m) {
   const card = el("div", "card match");
+  const kind = liveKind(m);
+  const lv = m.live || {};
+  // live score comes from the provider until the final result is saved
+  const score = m.result ? { hg: m.result.hg, ag: m.result.ag }
+    : (lv.hg != null && lv.ag != null && kind ? { hg: lv.hg, ag: lv.ag } : null);
+  const cardLive = kind === "live" || kind === "ht";
+  if (cardLive) card.classList.add("is-live");
   const teams = el("div", "teams");
   teams.append(el("span", "t home", m.home));
-  if (m.result) teams.append(el("span", "score", m.result.hg + " - " + m.result.ag));
+  if (score) teams.append(el("span", "score", score.hg + " - " + score.ag));
   else teams.append(el("span", "vs", "vs"));
   teams.append(el("span", "t away", m.away));
   card.append(teams);
 
   const meta = el("div", "meta");
-  meta.append(el("span", null, fmtTime(m.kickoff)));
-  if (m.locked && !m.result) meta.append(el("span", "badge", "مقفلة"));
+  if (kind === "live") {
+    // red pulsing broadcast dot + LIVE + the running match minute instead of kickoff time
+    const pill = el("span", "live-pill");
+    pill.append(el("i", "live-dot"), document.createTextNode("LIVE"));
+    meta.append(pill);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const base = lv.clock != null ? Number(lv.clock) : Math.max(1, Math.floor((nowSec - Number(m.kickoff)) / 60));
+    const clk = el("span", "live-clock", base + "'");
+    clk.dataset.base = String(base);
+    clk.dataset.at = String(S.liveAt || nowSec);
+    meta.append(clk);
+  } else if (kind === "ht") {
+    // end of the first half: HT takes the place of the time
+    const pill = el("span", "live-pill ht");
+    pill.append(el("i", "live-dot"), document.createTextNode("HT"));
+    meta.append(pill);
+  } else if (kind === "ft") {
+    // full time: FT takes the place of the time
+    meta.append(el("span", "ft-tag", "FT"));
+  } else {
+    meta.append(el("span", null, fmtTime(m.kickoff)));
+  }
+  if (m.locked && !m.result && !kind) meta.append(el("span", "badge", "مقفلة"));
   if (m.pick && m.pick.points != null) meta.append(el("span", m.pick.points > 0 ? "gold" : "muted", "نقاطك: " + m.pick.points));
   card.append(meta);
 
@@ -955,6 +1130,14 @@ function timeLeft(sec) {
 
 function renderRanking(screen) {
   const d = S.ranking;
+  const viewToggle = el("div", "row");
+  const bRank = el("button", "mini-btn" + (S.rankView === "ranking" ? " on" : ""), "🏆 ترتيب");
+  bRank.onclick = () => { S.rankView = "ranking"; render(); };
+  const bChamp = el("button", "mini-btn" + (S.rankView === "champions" ? " on" : ""), "👑 أبطال");
+  bChamp.onclick = () => { S.rankView = "champions"; render(); if (!(S.champions && S.champions.rounds)) refresh(true); };
+  viewToggle.append(bRank, bChamp);
+  screen.append(viewToggle);
+  if (S.rankView === "champions") { renderChampions(screen); return; }
   const prizesCard = () => {
     const lines = (d && d.prize_lines) || [];
     if (!lines.length) return;
@@ -993,23 +1176,105 @@ function renderRanking(screen) {
   head.firstChild.append(el("strong", null, "ترتيب الجولة"));
   head.firstChild.append(el("span", "badge", d.players + " مشارك"));
   screen.append(head);
-  const list = el("div", "card");
-  for (const row of d.rows.slice(0, 50)) {
-    const line = el("div", "rank-row" + (row.me ? " me" : ""));
-    line.append(el("span", "pos", String(row.rank)));
-    line.append(avatarNode({ name: row.name, emblem: row.emblem, level: row.level, lframe: row.lframe }, 32, row.me ? (badgeSelected(S.me || {}) ? [badgeSelected(S.me || {})] : []) : []));
-    const nm = el("span", "nm");
-    nm.append(el("span", null, row.name || "لاعب"));
-    if (row.level) nm.append(el("span", "small muted", " · مستوى " + row.level));
-    if (row.temp != null) nm.append(el("span", "temp-tag", "مؤقت · " + timeLeft(row.temp)));
-    line.append(nm);
-    line.append(el("span", "pts", String(row.points)));
-    list.append(line);
+
+  const rows = (d.rows || []).slice(0, 50);
+  const top3 = rows.filter((r) => Number(r.rank) <= 3).sort((a, b) => Number(a.rank) - Number(b.rank));
+  const rest = rows.filter((r) => Number(r.rank) > 3);
+
+  if (top3.length) {
+    const podiumWrap = el("div", "card");
+    podiumWrap.append(el("div", "row", ""));
+    podiumWrap.firstChild.append(el("strong", null, "TOP 3"));
+    const podium = el("div", "rank-podium");
+    const order = [top3.find((r) => Number(r.rank) === 2), top3.find((r) => Number(r.rank) === 1), top3.find((r) => Number(r.rank) === 3)].filter(Boolean);
+    order.forEach((r) => {
+      const rn = Number(r.rank);
+      const slot = el("div", "podium-slot podium-" + rn);
+      slot.style.cursor = "pointer";
+      slot.onclick = () => openPlayerProfile(r.key);
+      if (rn === 1) slot.append(el("div", "podium-crown", "👑"));
+      slot.append(avatarNode({ name: r.name, emblem: r.emblem, level: r.level, lframe: r.lframe }, rn === 1 ? 56 : 44, r.me ? (badgeSelected(S.me || {}) ? [badgeSelected(S.me || {})] : []) : []));
+      slot.append(el("div", "podium-name", r.name || "لاعب"));
+      if (r.level) slot.append(el("div", "podium-level", "مستوى " + r.level));
+      slot.append(el("div", "podium-pts", String(r.points)));
+      podium.append(slot);
+    });
+    podiumWrap.append(podium);
+    screen.append(podiumWrap);
   }
-  screen.append(list);
+
+  if (rest.length) {
+    const sep = el("div", "rank-sep");
+    screen.append(sep);
+    const list = el("div", "card");
+    for (const row of rest) {
+      const line = el("div", "rank-row" + (row.me ? " me" : ""));
+      line.style.cursor = "pointer";
+      line.onclick = () => openPlayerProfile(row.key);
+      line.append(el("span", "pos", String(row.rank)));
+      line.append(avatarNode({ name: row.name, emblem: row.emblem, level: row.level, lframe: row.lframe }, 32, row.me ? (badgeSelected(S.me || {}) ? [badgeSelected(S.me || {})] : []) : []));
+      const nm = el("span", "nm");
+      nm.append(el("span", null, row.name || "لاعب"));
+      if (row.level) nm.append(el("span", "small muted", " · مستوى " + row.level));
+      if (row.temp != null) nm.append(el("span", "temp-tag", "مؤقت · " + timeLeft(row.temp)));
+      line.append(nm);
+      line.append(el("span", "pts", String(row.points)));
+      list.append(line);
+    }
+    screen.append(list);
+  }
+
+  championCinematic(d);
   prizesCard();
   storyCardButton();
   renderLeagues(screen);
+}
+
+/* ---------- champion reveal: one celebration per device when the round has ended ---------- */
+function championCinematic(d) {
+  if (!d || d.status !== "settled" || !d.round_id) return;
+  const top = (d.rows || [])[0];
+  if (!top || top.points == null) return;
+  const key = "zingo_champ_seen_" + d.round_id;
+  try {
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, "1");
+  } catch (e) {
+    if (window.__zinChampShown === key) return;
+    window.__zinChampShown = key;
+  }
+  if (document.querySelector(".champ-cine")) return;
+  const root = el("div", "champ-cine");
+  root.append(el("div", "champ-rays"));
+  const colors = ["#ffd86b", "#ffb347", "#fff4c2", "#7dd3fc", "#ffffff", "#ff8fd1"];
+  for (let i = 0; i < 64; i++) {
+    const c = el("div", "champ-conf");
+    c.style.left = (Math.random() * 100) + "vw";
+    c.style.background = colors[i % colors.length];
+    c.style.setProperty("--dx", (Math.random() * 220 - 110).toFixed(0) + "px");
+    c.style.setProperty("--dur", (2.4 + Math.random() * 2.2).toFixed(2) + "s");
+    c.style.setProperty("--del", (Math.random() * 0.9).toFixed(2) + "s");
+    c.style.setProperty("--rot", (Math.random() * 720 - 360).toFixed(0) + "deg");
+    root.append(c);
+  }
+  const card = el("div", "champ-card");
+  card.append(el("div", "champ-crown", "👑"));
+  card.append(el("div", "champ-kicker", "بطل الجولة"));
+  card.append(el("div", "champ-name", top.name || "لاعب"));
+  card.append(el("div", "champ-pts", String(top.points) + " نقطة"));
+  card.append(el("div", "champ-note", top.me ? "مبروك! إنت بطل هالجولة 🎉" : "ألف مبروك للبطل — منافسة قوية!"));
+  card.append(el("button", "btn primary champ-btn", "شوف الترتيب"));
+  root.append(card);
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    root.classList.add("out");
+    setTimeout(() => root.remove(), 420);
+  };
+  root.onclick = close;
+  document.body.append(root);
+  setTimeout(close, 8000);
 }
 
 /* ---------- private leagues: a code, your friends, one board ---------- */
@@ -1207,6 +1472,274 @@ function settingsCard() {
   return card;
 }
 
+function openEditProfile() {
+  const me = S.me || {};
+  const p = me.player || {};
+  const lvl = (me.level && me.level.level) || 1;
+  openSheet((card, close) => {
+    card.append(el("div", "section-title", "تعديل الملف ✏️"));
+
+    // name edit
+    const form = el("div", "card");
+    form.append(el("div", "small muted", "تغيير الاسم"));
+    const f = el("div", "total");
+    const inp = el("input");
+    inp.type = "text";
+    inp.maxLength = 16;
+    inp.value = p.name || "";
+    inp.style.width = "100%";
+    const btn = el("button", "btn primary", "حفظ");
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        S.me = await api.profile({ name: inp.value.trim() });
+        store.set("me", S.me);
+        toast("تحدّث الاسم ✅");
+        render();
+      } catch (e) { toast(errorText(e)); } finally { btn.disabled = false; }
+    };
+    f.append(inp, btn);
+    form.append(f);
+    card.append(form);
+
+    // emblem picker
+    const embCard = el("div", "card");
+    embCard.append(el("div", "section-title", "اختيار صورة (شعار)"));
+    const embGrid = el("div", "pick-grid");
+    CLUBS.forEach((c, i) => {
+      const b = el("button", "pick-item" + (i === (p.emblem || 0) ? " on" : ""));
+      const img = el("img", "pick-img");
+      img.src = c.logo; img.alt = c.n; img.loading = "lazy";
+      b.append(img);
+      b.title = c.n;
+      b.onclick = async () => {
+        try {
+          S.me = await api.profile({ emblem: i });
+          store.set("me", S.me);
+          toast("تحدّثت الصورة ✅");
+          render();
+        } catch (e) { toast(errorText(e)); }
+      };
+      embGrid.append(b);
+    });
+    embCard.append(embGrid);
+    card.append(embCard);
+
+    // frame
+    const frCard = el("div", "card");
+    frCard.append(el("div", "section-title", "إطاري"));
+    const mineFrame = frameFor(lvl, p.lframe);
+    const nextFrame = LEVEL_FRAMES.find((f) => f.from > lvl);
+    const now = el("div", "frame-now");
+    now.append(avatarNode(p, 44));
+    const nowTxt = el("div", "grow");
+    nowTxt.append(el("div", "frame-name", mineFrame.name));
+    nowTxt.append(el("div", "small muted", nextFrame
+      ? "مستواك " + lvl + " — إطارك الجاي «" + nextFrame.name + "» عند المستوى " + nextFrame.from
+      : "وصلت للمستوى 30 — آخر إطار باللعبة 🏆"));
+    now.append(nowTxt);
+    frCard.append(now);
+    const rail = el("div", "lv-rail");
+    LEVEL_FRAMES.forEach((fr) => {
+      const got = lvl >= fr.from;
+      const cell = el("button", "lv-cell" + (fr.id === mineFrame.id ? " on" : "") + (got ? " got" : " locked"));
+      cell.type = "button";
+      cell.disabled = !got;
+      const img = el("img", "pick-img");
+      img.src = fr.src; img.alt = fr.name; img.loading = "lazy";
+      cell.append(img);
+      cell.append(el("div", "lv-range", fr.to > fr.from ? fr.from + "–" + fr.to : String(fr.from)));
+      if (!got) cell.append(el("div", "lv-lock", "🔒"));
+      cell.title = got
+        ? fr.name + " — اضغط لتختاره"
+        : fr.name + " — بينفتح على المستوى " + fr.from;
+      if (got) cell.onclick = async () => {
+        if (fr.id === mineFrame.id) return;
+        try {
+          S.me = await api.profile({ level_frame: fr.id });
+          store.set("me", S.me);
+          toast("تغيّر إطارك ✅");
+          render();
+        } catch (e) { toast(errorText(e)); }
+      };
+      rail.append(cell);
+    });
+    frCard.append(rail);
+    frCard.append(el("div", "small muted", "اختار إطارك من اللي مفتوحين عندك — الباقي بينفتح مع مستواك، وآخر إطار للمستوى 30."));
+    card.append(frCard);
+
+    // card skin
+    const skinCard = el("div", "card");
+    skinCard.append(el("div", "section-title", "خلفيات بطاقة «حسابي»"));
+    const curSkin = CARD_SKINS.find((s) => s.id === cardSkinSelected(lvl)) || CARD_SKINS[0];
+    const skinNow = el("div", "frame-now");
+    const skinDot = el("div", "skin-preview " + curSkin.id);
+    skinNow.append(skinDot);
+    const skinTxt = el("div", "grow");
+    skinTxt.append(el("div", "frame-name", curSkin.name));
+    skinTxt.append(el("div", "small muted", "المستوى " + lvl + " — " + (CARD_SKINS.filter((s) => cardSkinUnlocked(s, lvl)).length) + " / " + CARD_SKINS.length + " مفتوحة"));
+    skinNow.append(skinTxt);
+    skinCard.append(skinNow);
+    const skinRail = el("div", "lv-rail");
+    CARD_SKINS.forEach((sk) => {
+      const got = cardSkinUnlocked(sk, lvl);
+      const cell = el("button", "lv-cell flip" + (sk.id === curSkin.id ? " on" : "") + (got ? " got flipped" : " locked"));
+      cell.type = "button";
+      cell.disabled = !got;
+      const inner = el("div", "flip-inner");
+      const front = el("div", "flip-front");
+      front.append(el("div", "flip-icon", got ? "✦" : "🔒"));
+      front.append(el("div", "lv-range", sk.id === "sk-classic" ? "كلاسيك" : (sk.from === 30 ? "30" : sk.from + "+")));
+      const back = el("div", "flip-back");
+      const preview = el("div", "skin-preview " + sk.id);
+      back.append(preview);
+      back.append(el("div", "skin-cell-name", sk.name));
+      inner.append(front, back);
+      cell.append(inner);
+      cell.title = got ? sk.name + " — اضغط لاختياره" : sk.name + " — بينفتح على المستوى " + sk.from;
+      if (got) cell.onclick = () => {
+        try { localStorage.setItem("zingo_card_skin", sk.id); } catch (e) {}
+        render();
+      };
+      skinRail.append(cell);
+    });
+    skinCard.append(skinRail);
+    skinCard.append(el("div", "small muted", "اختار خلفية بطاقة «حسابي» من اللي مفتوحة عندك — الباقي بينفتح مع مستواك."));
+    card.append(skinCard);
+
+    // titles
+    const titleCard = el("div", "card");
+    titleCard.append(el("div", "section-title", "ألقابي"));
+    const curTitleSel = TITLES.find((t) => t.id === titleSelected(lvl)) || TITLES[0];
+    const titleNow = el("div", "frame-now");
+    const titlePreviewNow = el("div", "title-preview");
+    titlePreviewNow.textContent = curTitleSel.name;
+    titleNow.append(titlePreviewNow);
+    const titleNowTxt = el("div", "grow");
+    titleNowTxt.append(el("div", "frame-name", curTitleSel.name));
+    titleNowTxt.append(el("div", "small muted", "المستوى " + lvl + " — " + TITLES.filter((t) => titleUnlocked(t, lvl)).length + " / " + TITLES.length + " مفتوحة"));
+    titleNow.append(titleNowTxt);
+    titleCard.append(titleNow);
+    const titleRail = el("div", "lv-rail");
+    TITLES.forEach((t) => {
+      const got = titleUnlocked(t, lvl);
+      const cell = el("button", "lv-cell flip" + (t.id === curTitleSel.id ? " on" : "") + (got ? " got flipped" : " locked"));
+      cell.type = "button";
+      cell.disabled = !got;
+      const inner = el("div", "flip-inner");
+      const front = el("div", "flip-front");
+      front.append(el("div", "flip-icon", got ? "✦" : "🔒"));
+      front.append(el("div", "lv-range", t.from === 1 ? "١" : t.from + "+"));
+      const back = el("div", "flip-back");
+      const preview = el("div", "title-preview");
+      preview.textContent = t.name;
+      back.append(preview);
+      inner.append(front, back);
+      cell.append(inner);
+      cell.title = got ? t.name + " — اضغط لاختياره" : t.name + " — بينفتح على المستوى " + t.from;
+      if (got) cell.onclick = () => {
+        try { localStorage.setItem("zingo_title", t.id); } catch (e) {}
+        render();
+      };
+      titleRail.append(cell);
+    });
+    titleCard.append(titleRail);
+    titleCard.append(el("div", "small muted", "اختار لقبك من اللي مفتوحة عندك — الباقي بينفتح مع مستواك."));
+    card.append(titleCard);
+
+    // badges
+    const badgeCard = el("div", "card");
+    const earned = earnedBadges(me);
+    const selBadge = badgeSelected(me);
+    badgeCard.append(el("div", "section-title", "شاراتي (" + earned.length + " / " + BADGES.length + ")"));
+    const badgeNow = el("div", "frame-now");
+    const badgePreviewNow = el("div", "av-badge", selBadge ? (selBadge.icon || "★") : "—");
+    badgePreviewNow.style.width = "34px"; badgePreviewNow.style.height = "34px"; badgePreviewNow.style.fontSize = "16px";
+    badgeNow.append(badgePreviewNow);
+    const badgeNowTxt = el("div", "grow");
+    badgeNowTxt.append(el("div", "frame-name", selBadge ? selBadge.name : "لا توجد شارة"));
+    badgeNowTxt.append(el("div", "small muted", selBadge ? "تظهر على صورتك" : "افتح شارة أولاً"));
+    badgeNow.append(badgeNowTxt);
+    badgeCard.append(badgeNow);
+    const badgeGrid = el("div", "ach-grid");
+    BADGES.forEach((b, i) => {
+      const got = earned.some((e) => e.id === b.id);
+      const cell = el("button", "ach-cell" + (got ? " got" : "") + (selBadge && selBadge.id === b.id ? " on" : "") + (got ? "" : " locked"));
+      cell.type = "button";
+      cell.disabled = !got;
+      cell.append(el("div", "ach-icon", b.icon));
+      cell.append(el("div", "ach-name", b.name));
+      if (!got) cell.append(el("div", "small muted", "🔒"));
+      if (got) cell.onclick = () => {
+        try { localStorage.setItem("zingo_badge", b.id); } catch (e) {}
+        render();
+      };
+      badgeGrid.append(cell);
+    });
+    badgeCard.append(badgeGrid);
+    badgeCard.append(el("div", "small muted", "اختر شارة واحدة تظهر على صورتك — تُفتح بالإنجازات."));
+    card.append(badgeCard);
+  });
+}
+
+function titleLine(t) {
+  const o = t || {}, n = (v) => Number(v) || 0;
+  return "🏆 بطل " + n(o.titles) + " " + (n(o.titles) === 1 ? "جولة" : "جولات") + " · منصة " + n(o.podiums) + " " + (n(o.podiums) === 1 ? "مرة" : "مرات") + " · شارك في " + n(o.played) + " جولة";
+}
+
+async function openPlayerProfile(key) {
+  if (!key) return;
+  openSheet(async (card, close) => {
+    card.append(el("div", "small muted", "بيتحمل ملف اللاعب..."));
+    let r;
+    try { r = await api.player(key); } catch (e) { card.textContent = ""; card.append(el("div", "empty", "ما قدرنا نجيب ملف اللاعب.")); return; }
+    if (!r || !r.ok) { card.textContent = ""; card.append(el("div", "empty", "ما قدرنا نجيب ملف اللاعب.")); return; }
+    card.textContent = "";
+    const p = { name: r.name, emblem: r.emblem, level: r.level, lframe: r.frame };
+    const avWrap = el("div", "pc-av");
+    avWrap.style.margin = "0 auto";
+    avWrap.append(avatarNode(p, 64, []));
+    card.append(avWrap);
+    card.append(el("div", "pc-name", r.name || "لاعب"));
+    const fr = (r.frames || []).includes(r.frame) ? r.frame : r.frame;
+    const frName = (LEVEL_FRAMES.find((f) => f.id === r.frame) || {}).name || "";
+    if (frName) card.append(el("div", "small muted", frName));
+    card.append(el("div", "pc-rank", ""));
+    const rk = card.lastChild;
+    rk.append(el("span", "pc-chip", "المستوى " + (r.level || 1)));
+    card.append(el("div", "small muted", titleLine(r.titles)));
+    const unlocked = (r.achievements || []).filter((a) => a.unlocked);
+    card.append(el("div", "section-title", "الإنجازات المحققة (" + unlocked.length + ")"));
+    const grid = el("div", "ach-grid");
+    if (!unlocked.length) grid.append(el("div", "small muted", "لا توجد إنجازات محققة بعد."));
+    unlocked.forEach((a) => {
+      const info = ACH_INFO[a.id] || { icon: "★", name: a.name || a.id };
+      const cell = el("div", "ach-cell on");
+      cell.append(el("div", "ach-icon", info.icon || "★"));
+      cell.append(el("div", "ach-name", a.name || info.name || a.id));
+      grid.append(cell);
+    });
+    card.append(grid);
+
+    // round history: championships and positions
+    const hist = r.history || [];
+    if (hist.length) {
+      card.append(el("div", "section-title", "نتائج الجولات"));
+      hist.forEach((h) => {
+        const row = el("div", "frame-now");
+        const badge = el("div", "av-badge", h.rank === 1 ? "🥇" : h.rank === 2 ? "🥈" : h.rank === 3 ? "🥉" : ("#" + h.rank));
+        badge.style.width = "34px"; badge.style.height = "34px"; badge.style.fontSize = "14px";
+        row.append(badge);
+        const txt = el("div", "grow");
+        txt.append(el("div", "frame-name", h.title || ("جولة " + h.round_id)));
+        txt.append(el("div", "small muted", "المركز " + h.rank + " · " + (h.points || 0) + " نقطة" + (h.tier ? " · " + h.tier.toUpperCase() : "")));
+        row.append(txt);
+        card.append(row);
+      });
+    }
+  });
+}
+
 function renderChampions(screen) {
   const rounds = (S.champions && S.champions.rounds) || [];
   if (!rounds.length) { screen.append(el("div", "empty", "سجل الأبطال بيتعبّأ بعد أول جولة معتمدة.")); return; }
@@ -1289,12 +1822,10 @@ const WCOLS = ["#ffd86b", "#16223a", "#e6bf4d", "#1b2a45", "#b8862b", "#54648a"]
 
 function wheelBg() {
   const cols = wheelCols();
-  const total = W.prizes.reduce((s, p) => s + p.w, 0) || 1;
-  let acc = 0;
+  const n = W.prizes.length || 1;
   const parts = W.prizes.map((p, i) => {
-    const a = (acc / total) * 360;
-    acc += p.w;
-    const b = (acc / total) * 360;
+    const a = (i / n) * 360;
+    const b = ((i + 1) / n) * 360;
     return cols[i % cols.length] + " " + a + "deg " + b + "deg";
   });
   return "conic-gradient(" + parts.join(",") + ")";
@@ -1359,8 +1890,165 @@ async function loadWheel() {
   }
 }
 
+function openWheelDiamond() {
+  openSheet((card, close) => {
+    card.classList.add("wt-vip");
+    card.append(el("div", "wheel-title", "عجلة الماسة"));
+    card.append(el("div", "small muted", "لفة مجانية كل يوم · VIP · جوائز ماسية"));
+
+    const stage = el("div", "wd-stage");
+    const uid = "wd" + Math.random().toString(36).slice(2, 8);
+    stage.innerHTML = `
+<svg viewBox="0 0 1344 756" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="${uid}-haloG" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#7dd3fc" stop-opacity=".45"/>
+      <stop offset=".55" stop-color="#38bdf8" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="${uid}-silver" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset=".35" stop-color="#cbd5e1"/>
+      <stop offset=".6" stop-color="#f8fafc"/><stop offset="1" stop-color="#64748b"/>
+    </linearGradient>
+    <filter id="${uid}-glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="${uid}-glowStrong" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <circle class="wd-halo" cx="672" cy="378" r="372" fill="url(#${uid}-haloG)"/>
+  <g id="${uid}-ring" class="wd-ring">
+    <circle cx="672" cy="378" r="332" fill="none" stroke="url(#${uid}-silver)" stroke-width="5" opacity=".85"/>
+    <circle cx="672" cy="378" r="288" fill="none" stroke="url(#${uid}-silver)" stroke-width="3" opacity=".7"/>
+    <g id="${uid}-segs"></g>
+    <g id="${uid}-ticks"></g>
+    <g id="${uid}-sparks"></g>
+  </g>
+  <g filter="url(#${uid}-glow)">
+    <path d="M672 34 L658 6 Q672 -2 686 6 Z" fill="#f8fafc" stroke="#7dd3fc" stroke-width="1.5"/>
+    <circle cx="672" cy="12" r="5" fill="#fff"/>
+  </g>
+  <g transform="translate(672,378)">
+    <polygon points="0,-46 46,0 0,46 -46,0" fill="url(#${uid}-silver)" stroke="#7dd3fc" stroke-width="2" filter="url(#${uid}-glow)"/>
+    <polygon points="0,-28 28,0 0,28 -28,0" fill="#7dd3fc" opacity=".55"/>
+    <polygon points="0,-12 12,0 0,12 -12,0" fill="#fff" opacity=".9"/>
+  </g>
+</svg>`;
+    card.append(stage);
+
+    const NS = "http://www.w3.org/2000/svg";
+    const CX = 672, CY = 378, RO = 332, RI = 288, RT = 310;
+    const prizes = W.prizes.length ? W.prizes : [{ key: "none", label: "حظ أوفر", w: 1 }];
+    const n = prizes.length;
+    const seg = 360 / n;
+    const FILLS = ["#7dd3fc", "#e0f2fe", "#38bdf8", "#bae6fd", "#a5f3fc", "#c4b5fd"];
+    const ring = stage.querySelector("#" + uid + "-ring");
+    const segsG = stage.querySelector("#" + uid + "-segs");
+    const ticksG = stage.querySelector("#" + uid + "-ticks");
+    const sparksG = stage.querySelector("#" + uid + "-sparks");
+    const pt = (r, deg) => { const a = (deg - 90) * Math.PI / 180; return [CX + r * Math.cos(a), CY + r * Math.sin(a)]; };
+    const elsvg = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; };
+
+    prizes.forEach((p, i) => {
+      const a0 = i * seg, a1 = (i + 1) * seg, large = seg > 180 ? 1 : 0;
+      const [x0, y0] = pt(RO, a0), [x1, y1] = pt(RO, a1), [x2, y2] = pt(RI, a1), [x3, y3] = pt(RI, a0);
+      const path = elsvg("path", {
+        d: `M${x0} ${y0} A${RO} ${RO} 0 ${large} 1 ${x1} ${y1} L${x2} ${y2} A${RI} ${RI} 0 ${large} 0 ${x3} ${y3} Z`,
+        class: "wd-seg", fill: FILLS[i % FILLS.length], "fill-opacity": ".32", stroke: "#fff", "stroke-opacity": ".7", "stroke-width": "1.5", "data-i": i
+      }, segsG);
+      const [tx0, ty0] = pt(RT, a0 + 4), [tx1, ty1] = pt(RT, a1 - 4);
+      const pid = uid + "-tp" + i;
+      const defs = stage.querySelector("defs");
+      elsvg("path", { id: pid, d: `M${tx0} ${ty0} A${RT} ${RT} 0 0 1 ${tx1} ${ty1}`, fill: "none" }, defs);
+      const t = document.createElementNS(NS, "text"); t.setAttribute("class", "wd-txt"); t.setAttribute("data-i", i);
+      const tp = document.createElementNS(NS, "textPath");
+      tp.setAttribute("href", "#" + pid); tp.setAttribute("startOffset", "50%"); tp.setAttribute("text-anchor", "middle");
+      tp.textContent = p.label; t.appendChild(tp); segsG.appendChild(t);
+    });
+
+    for (let i = 0; i < 48; i++) {
+      const [x, y] = pt(RO + 8, i * 7.5);
+      elsvg("circle", { cx: x, cy: y, r: i % 4 === 0 ? 3.2 : 1.6, fill: "#fff", opacity: i % 4 === 0 ? 1 : .6, filter: `url(#${uid}-glow)` }, ticksG);
+    }
+    for (let i = 0; i < 14; i++) {
+      const ang = Math.random() * 360, r = RO + 22 + Math.random() * 40;
+      const [x, y] = pt(r, ang);
+      elsvg("path", {
+        d: `M${x} ${y - 7} L${x + 2} ${y - 2} L${x + 7} ${y} L${x + 2} ${y + 2} L${x} ${y + 7} L${x - 2} ${y + 2} L${x - 7} ${y} L${x - 2} ${y - 2} Z`,
+        fill: "#fff", class: "wd-spark", style: `animation-delay:${(Math.random() * 2).toFixed(2)}s`, filter: `url(#${uid}-glow)`
+      }, sparksG);
+    }
+
+    const prizeEl = el("div", "wd-prize", "");
+    card.append(prizeEl);
+    const res = el("div", "wheel-res", W.spins > 0 ? "عندك " + W.spins + (W.spins > 1 ? " لفات" : " لفة") : "اللفة الجاية بعد " + wheelLeft());
+    card.append(res);
+    const btn = el("button", "btn primary", W.spins > 0 ? "لِف العجلة" : "اللفة الجاية بعد " + wheelLeft());
+    btn.disabled = W.spins < 1;
+    card.append(btn);
+    card.append(el("p", "small muted", "الجوائز ميزات وشكل بس — ولا وحدة بتضيف نقاط أو بتغيّر ترتيب المسابقة."));
+
+    const tick = setInterval(() => {
+      if (!document.body.contains(card)) { clearInterval(tick); return; }
+      if (W.busy || W.spins > 0) return;
+      res.textContent = "اللفة الجاية بعد " + wheelLeft();
+      btn.textContent = "اللفة الجاية بعد " + wheelLeft();
+    }, 1000);
+
+    let rot = W.angle || 0;
+    btn.onclick = async () => {
+      if (W.busy || W.spins < 1) return;
+      W.busy = true;
+      btn.disabled = true;
+      prizeEl.classList.remove("show");
+      segsG.querySelectorAll(".wd-seg").forEach((s) => s.classList.remove("win", "dim"));
+      segsG.querySelectorAll(".wd-txt").forEach((s) => s.classList.remove("win"));
+      try {
+        const d = await api.wheelSpin(S.tier || "free");
+        W.spins = Number(d.spins) || 0;
+        W.next_at = Number(d.next_at) || 0;
+        paintFab();
+        let idx = prizes.findIndex((p) => p.key === d.prize.key);
+        if (idx < 0) idx = 0;
+        const cur = rot % 360;
+        rot += 360 * 5 + (360 - (idx * seg + seg / 2)) - cur;
+        W.angle = rot;
+        ring.style.transform = `rotate(${rot}deg)`;
+        setTimeout(() => {
+          clearInterval(tick);
+          segsG.querySelectorAll(".wd-seg").forEach((s) => {
+            if (+s.dataset.i === idx) s.classList.add("win"); else s.classList.add("dim");
+          });
+          segsG.querySelectorAll(".wd-txt").forEach((s) => { if (+s.dataset.i === idx) s.classList.add("win"); });
+          prizeEl.textContent = d.prize.key === "none" ? "حظ أوفر — جرّب اللفة الجاية" : "🎉 ربحت: " + d.prize.label;
+          prizeEl.classList.add("show");
+          const colors = ["#e0f2fe", "#7dd3fc", "#fff", "#c4b5fd", "#38bdf8"];
+          for (let i = 0; i < 60; i++) {
+            const c = document.createElement("div"); c.className = "confetti";
+            c.style.left = Math.random() * 100 + "vw"; c.style.background = colors[i % colors.length];
+            c.style.setProperty("--dx", (Math.random() * 200 - 100) + "px");
+            c.style.animationDuration = (2 + Math.random() * 2) + "s"; c.style.animationDelay = Math.random() * .4 + "s";
+            document.body.appendChild(c); setTimeout(() => c.remove(), 4600);
+          }
+          res.textContent = d.prize.key === "none" ? "حظ أوفر" : "مبروك! " + d.prize.label;
+          res.classList.add("win");
+          btn.textContent = W.spins > 0 ? "لِف مرة تانية (" + W.spins + ")" : "اللفة الجاية بعد " + wheelLeft();
+          btn.disabled = W.spins < 1;
+          W.busy = false;
+        }, 5100);
+      } catch (e) {
+        W.busy = false;
+        btn.disabled = W.spins < 1;
+        toast("تعذّر اللف");
+      }
+    };
+  });
+}
+
 function openWheel() {
   const tier = S.tier || "free";
+  if (tier === "vip") { openWheelDiamond(); return; }
   const cols = wheelCols();
   openSheet((card, close) => {
     card.classList.add("wt-" + tier);
@@ -1404,13 +2092,11 @@ function openWheel() {
     hub.innerHTML = "لف<br><small>" + (tier === "pro" ? "PRO" : tier === "vip" ? "VIP" : "مجاناً") + "</small>";
     stage.append(hub);
     // prize labels on segments
-    const total = W.prizes.reduce((s, p) => s + p.w, 0) || 1;
-    let acc = 0;
+    const n = W.prizes.length || 1;
     W.prizes.forEach((p, i) => {
-      const a = ((acc + p.w / 2) / total) * 360;
-      acc += p.w;
+      const a = ((i + 0.5) / n) * 360;
       const lbl = el("div", "wheel-seglabel", p.label);
-      lbl.style.transform = "rotate(" + a + "deg) translateY(-100px) rotate(" + (-a) + "deg)";
+      lbl.style.transform = "rotate(" + a + "deg) translateY(-92px) rotate(" + (-a) + "deg)";
       lbl.style.color = wheelFg(i);
       stage.append(lbl);
     });
@@ -1452,12 +2138,11 @@ function openWheel() {
         W.spins = Number(d.spins) || 0;
         W.next_at = Number(d.next_at) || 0;
         paintFab();
-        const tot = W.prizes.reduce((s, p) => s + p.w, 0) || 1;
+        const tot = W.prizes.length || 1;
         let idx = W.prizes.findIndex((p) => p.key === d.prize.key);
         if (idx < 0) idx = 0;
-        let acc2 = 0;
-        for (let i = 0; i < idx; i++) acc2 += W.prizes[i].w;
-        const width = (W.prizes[idx] || { w: tot }).w;
+        const acc2 = idx;
+        const width = 1;
         const center = ((acc2 + width / 2) / tot) * 360;
         const delta = (360 - ((W.angle + center) % 360)) % 360;
         W.angle += 6 * 360 + delta;
@@ -1747,19 +2432,28 @@ const NOTIF_GO = {
   duel: { tab: "matches" },
 };
 async function switchTab(tab, focus) {
+  if (tab === "champions") { tab = "ranking"; S.rankView = "champions"; }
   if (!tab) return;
+  const prevTab = S.tab;
+  const TAB_ORDER = { ranking: 0, challenge: 1, matches: 2, live: 3, me: 4 };
+  const dir = (TAB_ORDER[tab] ?? 1) >= (TAB_ORDER[prevTab] ?? 1) ? 1 : -1;
   document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab));
   S.tab = tab;
-  render();
-  if (tab === "me") {
-    await Promise.allSettled([
-      api.settings().then((d) => { S.settings = d; }),
-      api.duels().then((d) => { S.duels = d.duels || []; }),
-    ]);
-    render();
-  } else {
-    await refresh(true);
+  const screen = $("#screen");
+  if (screen && tab !== prevTab) {
+    screen.style.setProperty("--tab-dir", String(dir));
+    screen.classList.add("tab-switching");
   }
+  // render immediately from cached/current data, refresh in the background
+  render();
+  // «التحدي» و«المباشر» بيدبّروا حالهن (بيانات التحدي من /api/challenge وبولّنغ خاص)
+  const bg = (tab === "me")
+    ? Promise.allSettled([
+        api.settings().then((d) => { S.settings = d; }).catch(() => {}),
+        api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {}),
+      ]).then(() => { render(); })
+    : (tab === "challenge" || tab === "live") ? Promise.resolve() : refresh(true);
+  setTimeout(() => { if (screen) screen.classList.remove("tab-switching"); }, 160);
   if (focus) {
     const t = document.querySelector(focus);
     if (t) setTimeout(() => t.scrollIntoView({ block: "center", behavior: "smooth" }), 80);
@@ -1959,6 +2653,11 @@ function renderMe(screen) {
   avBox.append(avatarNode(p, Math.round(96 * (avFrame ? avFrame.hole : 0.6)), badgeSelected(me) ? [badgeSelected(me)] : []));
   avBox.classList.add("has-badges");
   avBox.append(el("span", "pc-lvl", String(lvl)));
+  const editBtn = el("button", "pc-edit", "✏️");
+  editBtn.type = "button";
+  editBtn.title = "تعديل الملف";
+  editBtn.onclick = () => openEditProfile();
+  avBox.append(editBtn);
   hero.append(avBox);
   const nameFx = nameFxClass(lvl, tier);
   hero.append(el("div", "pc-name" + (nameFx ? " " + nameFx : ""), p.name || "بلا اسم"));
@@ -2024,209 +2723,15 @@ function renderMe(screen) {
   if (bd.includes("analyst")) gl.append(el("span", "badge-chip", "🎙 المحلل"));
   screen.append(gl);
 
-  screen.append(duelsCard());
-  screen.append(settingsCard());
+  const actRow = el("div", "me-actions");
+  const duelsBtn = el("button", "btn", "⚔️ تحديات الأصحاب");
+  duelsBtn.onclick = () => openSheet((card, close) => { card.append(duelsCard()); });
+  const notifBtn = el("button", "btn", "🔔 الإشعارات");
+  notifBtn.onclick = () => openSheet((card, close) => { card.append(settingsCard()); });
+  actRow.append(duelsBtn, notifBtn);
+  screen.append(actRow);
 
-  // name edit
-  const form = el("div", "card");
-  form.append(el("div", "small muted", "تغيير الاسم"));
-  const f = el("div", "total");
-  const inp = el("input");
-  inp.type = "text";
-  inp.maxLength = 16;
-  inp.value = p.name || "";
-  inp.style.width = "100%";
-  const btn = el("button", "btn primary", "حفظ");
-  btn.onclick = async () => {
-    btn.disabled = true;
-    try {
-      S.me = await api.profile({ name: inp.value.trim() });
-      store.set("me", S.me);
-      toast("تحدّث الاسم ✅");
-      render();
-    } catch (e) { toast(errorText(e)); } finally { btn.disabled = false; }
-  };
-  f.append(inp, btn);
-  form.append(f);
-  screen.append(form);
-
-  // emblem picker
-  const embCard = el("div", "card");
-  embCard.append(el("div", "section-title", "اختيار صورة (شعار)"));
-  const embGrid = el("div", "pick-grid");
-  CLUBS.forEach((c, i) => {
-    const b = el("button", "pick-item" + (i === (p.emblem || 0) ? " on" : ""));
-    const img = el("img", "pick-img");
-    img.src = c.logo; img.alt = c.n; img.loading = "lazy";
-    b.append(img);
-    b.title = c.n;
-    b.onclick = async () => {
-      try {
-        S.me = await api.profile({ emblem: i });
-        store.set("me", S.me);
-        toast("تحدّثت الصورة ✅");
-        render();
-      } catch (e) { toast(errorText(e)); }
-    };
-    embGrid.append(b);
-  });
-  embCard.append(embGrid);
-  screen.append(embCard);
-
-  // frame: the level decides it, nothing to pick — the ladder shows what comes next
-  const frCard = el("div", "card");
-  frCard.append(el("div", "section-title", "إطاري"));
-  const mineFrame = frameFor(lvl, p.lframe);
-  const nextFrame = LEVEL_FRAMES.find((f) => f.from > lvl);
-  const now = el("div", "frame-now");
-  now.append(avatarNode(p, 44));
-  const nowTxt = el("div", "grow");
-  nowTxt.append(el("div", "frame-name", mineFrame.name));
-  nowTxt.append(el("div", "small muted", nextFrame
-    ? "مستواك " + lvl + " — إطارك الجاي «" + nextFrame.name + "» عند المستوى " + nextFrame.from
-    : "وصلت للمستوى 30 — آخر إطار باللعبة 🏆"));
-  now.append(nowTxt);
-  frCard.append(now);
-  const rail = el("div", "lv-rail");
-  LEVEL_FRAMES.forEach((fr) => {
-    const got = lvl >= fr.from;
-    const cell = el("button", "lv-cell" + (fr.id === mineFrame.id ? " on" : "") + (got ? " got" : " locked"));
-    cell.type = "button";
-    cell.disabled = !got;
-    const img = el("img", "pick-img");
-    img.src = fr.src; img.alt = fr.name; img.loading = "lazy";
-    cell.append(img);
-    cell.append(el("div", "lv-range", fr.to > fr.from ? fr.from + "–" + fr.to : String(fr.from)));
-    if (!got) cell.append(el("div", "lv-lock", "🔒"));
-    cell.title = got
-      ? fr.name + " — اضغط لتختاره"
-      : fr.name + " — بينفتح على المستوى " + fr.from;
-    if (got) cell.onclick = async () => {
-      if (fr.id === mineFrame.id) return;
-      try {
-        S.me = await api.profile({ level_frame: fr.id });
-        store.set("me", S.me);
-        toast("تغيّر إطارك ✅");
-        render();
-      } catch (e) { toast(errorText(e)); }
-    };
-    rail.append(cell);
-  });
-  frCard.append(rail);
-  frCard.append(el("div", "small muted", "اختار إطارك من اللي مفتوحين عندك — الباقي بينفتح مع مستواك، وآخر إطار للمستوى 30."));
-  screen.append(frCard);
-
-  // card skin: background of the "حسابي" card, unlocked by level
-  const skinCard = el("div", "card");
-  skinCard.append(el("div", "section-title", "خلفيات بطاقة «حسابي»"));
-  const curSkin = CARD_SKINS.find((s) => s.id === cardSkinSelected(lvl)) || CARD_SKINS[0];
-  const skinNow = el("div", "frame-now");
-  const skinDot = el("div", "skin-preview " + curSkin.id);
-  skinNow.append(skinDot);
-  const skinTxt = el("div", "grow");
-  skinTxt.append(el("div", "frame-name", curSkin.name));
-  skinTxt.append(el("div", "small muted", "المستوى " + lvl + " — " + (CARD_SKINS.filter((s) => cardSkinUnlocked(s, lvl)).length) + " / " + CARD_SKINS.length + " مفتوحة"));
-  skinNow.append(skinTxt);
-  skinCard.append(skinNow);
-  const skinRail = el("div", "lv-rail");
-  CARD_SKINS.forEach((sk) => {
-    const got = cardSkinUnlocked(sk, lvl);
-    const cell = el("button", "lv-cell flip" + (sk.id === curSkin.id ? " on" : "") + (got ? " got flipped" : " locked"));
-    cell.type = "button";
-    cell.disabled = !got;
-    const inner = el("div", "flip-inner");
-    const front = el("div", "flip-front");
-    front.append(el("div", "flip-icon", got ? "✦" : "🔒"));
-    front.append(el("div", "lv-range", sk.id === "sk-classic" ? "كلاسيك" : (sk.from === 30 ? "30" : sk.from + "+")));
-    const back = el("div", "flip-back");
-    const preview = el("div", "skin-preview " + sk.id);
-    back.append(preview);
-    back.append(el("div", "skin-cell-name", sk.name));
-    inner.append(front, back);
-    cell.append(inner);
-    cell.title = got ? sk.name + " — اضغط لاختياره" : sk.name + " — بينفتح على المستوى " + sk.from;
-    if (got) cell.onclick = () => {
-      try { localStorage.setItem("zingo_card_skin", sk.id); } catch (e) {}
-      render();
-    };
-    skinRail.append(cell);
-  });
-  skinCard.append(skinRail);
-  skinCard.append(el("div", "small muted", "اختار خلفية بطاقة «حسابي» من اللي مفتوحة عندك — الباقي بينفتح مع مستواك."));
-  screen.append(skinCard);
-
-  // titles selector
-  const titleCard = el("div", "card");
-  titleCard.append(el("div", "section-title", "ألقابي"));
-  const curTitleSel = TITLES.find((t) => t.id === titleSelected(lvl)) || TITLES[0];
-  const titleNow = el("div", "frame-now");
-  const titlePreviewNow = el("div", "title-preview");
-  titlePreviewNow.textContent = curTitleSel.name;
-  titleNow.append(titlePreviewNow);
-  const titleNowTxt = el("div", "grow");
-  titleNowTxt.append(el("div", "frame-name", curTitleSel.name));
-  titleNowTxt.append(el("div", "small muted", "المستوى " + lvl + " — " + TITLES.filter((t) => titleUnlocked(t, lvl)).length + " / " + TITLES.length + " مفتوحة"));
-  titleNow.append(titleNowTxt);
-  titleCard.append(titleNow);
-  const titleRail = el("div", "lv-rail");
-  TITLES.forEach((t) => {
-    const got = titleUnlocked(t, lvl);
-    const cell = el("button", "lv-cell flip" + (t.id === curTitleSel.id ? " on" : "") + (got ? " got flipped" : " locked"));
-    cell.type = "button";
-    cell.disabled = !got;
-    const inner = el("div", "flip-inner");
-    const front = el("div", "flip-front");
-    front.append(el("div", "flip-icon", got ? "✦" : "🔒"));
-    front.append(el("div", "lv-range", t.from === 1 ? "١" : t.from + "+"));
-    const back = el("div", "flip-back");
-    const preview = el("div", "title-preview");
-    preview.textContent = t.name;
-    back.append(preview);
-    inner.append(front, back);
-    cell.append(inner);
-    cell.title = got ? t.name + " — اضغط لاختياره" : t.name + " — بينفتح على المستوى " + t.from;
-    if (got) cell.onclick = () => {
-      try { localStorage.setItem("zingo_title", t.id); } catch (e) {}
-      render();
-    };
-    titleRail.append(cell);
-  });
-  titleCard.append(titleRail);
-  titleCard.append(el("div", "small muted", "اختار لقبك من اللي مفتوحة عندك — الباقي بينفتح مع مستواك."));
-  screen.append(titleCard);
-
-  // badges (earned by achievements) — player picks ONE to show on avatar
-  const badgeCard = el("div", "card");
-  const earned = earnedBadges(me);
-  const selBadge = badgeSelected(me);
-  badgeCard.append(el("div", "section-title", "شاراتي (" + earned.length + " / " + BADGES.length + ")"));
-  const badgeNow = el("div", "frame-now");
-  const badgePreviewNow = el("div", "av-badge", selBadge ? (selBadge.icon || "★") : "—");
-  badgePreviewNow.style.width = "34px"; badgePreviewNow.style.height = "34px"; badgePreviewNow.style.fontSize = "16px";
-  badgeNow.append(badgePreviewNow);
-  const badgeNowTxt = el("div", "grow");
-  badgeNowTxt.append(el("div", "frame-name", selBadge ? selBadge.name : "لا توجد شارة"));
-  badgeNowTxt.append(el("div", "small muted", selBadge ? "تظهر على صورتك" : "افتح شارة أولاً"));
-  badgeNow.append(badgeNowTxt);
-  badgeCard.append(badgeNow);
-  const badgeGrid = el("div", "ach-grid");
-  BADGES.forEach((b, i) => {
-    const got = earned.some((e) => e.id === b.id);
-    const cell = el("button", "ach-cell" + (got ? " got" : "") + (selBadge && selBadge.id === b.id ? " on" : "") + (got ? "" : " locked"));
-    cell.type = "button";
-    cell.disabled = !got;
-    cell.append(el("div", "ach-icon", b.icon));
-    cell.append(el("div", "ach-name", b.name));
-    if (!got) cell.append(el("div", "small muted", "🔒"));
-    if (got) cell.onclick = () => {
-      try { localStorage.setItem("zingo_badge", b.id); } catch (e) {}
-      render();
-    };
-    badgeGrid.append(cell);
-  });
-  badgeCard.append(badgeGrid);
-  badgeCard.append(el("div", "small muted", "اختر شارة واحدة تظهر على صورتك — تُفتح بالإنجازات."));
-  screen.append(badgeCard);
+  // edit profile moved into pencil sheet (openEditProfile)
 
   // themes selector
   // achievements: every tile opens its requirement and progress
@@ -2391,18 +2896,24 @@ async function vipCinematic(to) {
   const wrap = $('#vipcine'), v = $('#vipvid'), bar = $('#vipbar'), sk = $('#vipskip');
   if (!wrap || !v) { S.tier = to; render(); await refresh(true); return; }
   let done = false;
+  // load VIP data in the background while the film plays, so the page is ready when it ends
+  const loadPromise = (async () => {
+    try { document.documentElement.dataset.tier = to; } catch (e) {}
+    S.tier = to;
+    document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
+    await refresh(true);
+    loadWheel();
+  })();
   const finish = async () => {
     if (done) return; done = true;
     try { v.pause(); } catch (e) {}
+    await loadPromise;
     wrap.classList.add('fade'); await sleep(240);
     wrap.classList.remove('on', 'fade'); wrap.hidden = true;
     try { v.removeAttribute('src'); v.load(); } catch (e) {}
     sk.onclick = null; v.onended = null; v.onerror = null; v.ontimeupdate = null;
     try { v.muted = false; } catch (e) {}
-    try { document.documentElement.dataset.tier = to; } catch (e) {}
-    S.tier = to;
-    document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
-    render(); await refresh(true);
+    render();
     cineBusy = false;
   };
   cineBusy = true;
@@ -2453,12 +2964,9 @@ async function worldWarp(to) {
   try { void wrap.offsetWidth; } catch (e) {}
   wrap.classList.add('on');
   warpSound(to);
-  await sleep(1450);
-  if (!closed) {
-    try { wrap.classList.add('out'); } catch (e) {}
-    await sleep(200);
-    close();
-  }
+  // keep the user engaged while the new world loads in the background
+  await sleep(900);
+  return wrap;
 }
 
 async function enterWorld(to) {
@@ -2467,7 +2975,22 @@ async function enterWorld(to) {
   if (from === to) { try { document.documentElement.dataset.tier = to; } catch (e) {} S.tier = to; render(); await refresh(true); loadWheel(); return; }
   // PRO -> VIP keeps its commissioned film; FREE <-> PRO gets the short world warp.
   if (to === 'vip' && from === 'pro') return vipCinematic(to);
-  if ((to === 'pro' && from === 'free') || (to === 'free' && from === 'pro')) await worldWarp(to);
+  let warpWrap = null;
+  if ((to === 'pro' && from === 'free') || (to === 'free' && from === 'pro')) {
+    // prefetch VIP/PRO data while the warp plays, so the page is ready when it ends
+    S.tier = to;
+    const loadPromise = refresh(true).then(() => { render(); loadWheel(); });
+    warpWrap = await worldWarp(to);
+    await loadPromise;
+    try { document.documentElement.dataset.tier = to; } catch (e) {}
+    document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
+    if (warpWrap) {
+      try { warpWrap.classList.add('out'); } catch (e) {}
+      await sleep(220);
+      try { warpWrap.remove(); } catch (e) {}
+    }
+    return;
+  }
   try { document.documentElement.dataset.tier = to; } catch (e) {}
   S.tier = to;
   document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));

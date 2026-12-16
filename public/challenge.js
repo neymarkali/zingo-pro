@@ -411,7 +411,7 @@
       return `<div class="pt-row">${players.map((p) => {
         const isMine = mine.has(p.player_id);
         const isTheirs = taken.has(p.player_id) && !isMine;
-        const pickable = can && !taken.has(p.player_id) && p.position === need;
+        const pickable = can && !taken.has(p.player_id) && (need === 'ANY' || p.position === need);
         const cls = isMine ? 'mine' : isTheirs ? 'theirs' : pickable ? 'pick' : '';
         return `<button class="pl ${cls} ${cap === p.player_id ? 'cap' : ''}" ${pickable ? `data-a="chpick" data-v="${p.player_id}"` : 'disabled'}>
           ${cap === p.player_id ? '<span class="ch-cap">C</span>' : ''}
@@ -487,7 +487,7 @@
       : c.me.count >= 11
         ? (c.opp.count >= 11 ? 'اختار الكابتن وابدأ' : 'خلصت اختياراتك · استنى الخصم')
         : c.turn === c.side
-          ? `دورك · اختار ${POS_AR[c.next_position] || ''} (${c.me.count + 1}/11)`
+          ? (c.next_position === 'ANY' ? `دورك · اختار أي لاعب لسا متبقي (${c.me.count + 1}/11)` : `دورك · اختار ${POS_AR[c.next_position] || ''} (${c.me.count + 1}/11)`)
           : `الخصم عم يختار… (${c.opp.count}/11)`;
     const prog = Math.round((c.me.count / 11) * 100);
     return `<div class="ch-page">

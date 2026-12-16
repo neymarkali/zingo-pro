@@ -45,8 +45,8 @@ await writeFile(
 // copy can never keep a visitor on an old interface
 const htmlPath = path.join(dst, "index.html");
 const html = await readFile(htmlPath, "utf8");
-let stamped = html.replace('assets/boot.js"', 'assets/boot.js?v=' + stamp + '"');
-stamped = stamped.replace('assets/style.css"', 'assets/style.css?v=' + stamp + '"');
+let stamped = html.replace(/assets\/boot\.js(\?v=[^"]*)?"/, 'assets/boot.js?v=' + stamp + '"');
+stamped = stamped.replace(/assets\/style\.css(\?v=[^"]*)?"/, 'assets/style.css?v=' + stamp + '"');
 await writeFile(htmlPath, stamped);
 
 const size = (await readFile(path.join(dst, "assets", "app.js"))).length;

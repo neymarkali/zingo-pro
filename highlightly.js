@@ -93,29 +93,41 @@ const scoreOf = (state) => {
 };
 
 // ---------- fixtures ----------
-async function upsertMatch(env, m) {
+// The league id and country tell the top leagues apart ("Premier League" is also the
+// name of many smaller leagues around the world).
+function matchStmt(env, m) {
   const { hg, ag } = scoreOf(m.state);
-  await env.DB.prepare(
-    `INSERT INTO z_cmatches (id,league,home,away,home_logo,away_logo,home_id,away_id,kickoff,state,hg,ag,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-     ON CONFLICT(id) DO UPDATE SET league=excluded.league, home=excluded.home, away=excluded.away,
-       home_logo=excluded.home_logo, away_logo=excluded.away_logo, home_id=excluded.home_id, away_id=excluded.away_id,
-       kickoff=excluded.kickoff, state=excluded.state, hg=excluded.hg, ag=excluded.ag, updated_at=excluded.updated_at`
+  const lg = m.league || {};
+  const c = m.country || {};
+  const clock = m.state && m.state.clock != null && Number.isFinite(Number(m.state.clock)) ? Number(m.state.clock) : null;
+  return env.DB.prepare(
+    `INSERT INTO z_cmatches (id,league,league_id,country_code,country_name,home,away,home_logo,away_logo,home_id,away_id,kickoff,state,clock,hg,ag,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET league=excluded.league, league_id=excluded.league_id,
+       country_code=excluded.country_code, country_name=excluded.country_name,
+       home=excluded.home, away=excluded.away, home_logo=excluded.home_logo, away_logo=excluded.away_logo,
+       home_id=excluded.home_id, away_id=excluded.away_id, kickoff=excluded.kickoff,
+       state=excluded.state, clock=excluded.clock, hg=excluded.hg, ag=excluded.ag, updated_at=excluded.updated_at`
   ).bind(
-    Number(m.id), m.league ? m.league.name : "", m.homeTeam ? m.homeTeam.name : "", m.awayTeam ? m.awayTeam.name : "",
+    Number(m.id), lg.name || "", Number(lg.id) || null, c.code || null, c.name || null,
+    m.homeTeam ? m.homeTeam.name : "", m.awayTeam ? m.awayTeam.name : "",
     m.homeTeam ? m.homeTeam.logo || null : null, m.awayTeam ? m.awayTeam.logo || null : null,
     m.homeTeam ? Number(m.homeTeam.id) || null : null, m.awayTeam ? Number(m.awayTeam.id) || null : null,
-    Math.floor(Date.parse(m.date) / 1000) || 0, (m.state && m.state.description) || "", hg, ag, now()
-  ).run();
+    Math.floor(Date.parse(m.date) / 1000) || 0, (m.state && m.state.description) || "", clock, hg, ag, now()
+  );
+}
+async function upsertMatch(env, m) {
+  await matchStmt(env, m).run();
 }
 
 // Import the next days of real fixtures (cached: at most one import per 20 minutes).
-export async function syncFixtures(env, days = 2) {
+// back = how many past days to include too (late matches that finished after midnight).
+export async function syncFixtures(env, days = 2, back = 0) {
   if (!hasProvider(env)) return { error: "no_highlightly_key" };
   const fresh = await env.DB.prepare("SELECT MAX(updated_at) AS t FROM z_cmatches").first();
   if (fresh && fresh.t && now() - fresh.t < 1200) return { ok: true, cached: true };
   const all = [];
-  for (let d = 0; d < days; d++) {
+  for (let d = -back; d < days; d++) {
     const r = await hl(env, "/matches", { params: { date: ymd(d), timezone: "UTC", limit: 100 }, cacheMin: 10 });
     if (r.error) {
       await note(env, { error: r.error, date: ymd(d), imported: 0, at: now() });
@@ -128,12 +140,97 @@ export async function syncFixtures(env, days = 2) {
     }
   }
   // Prefer the big leagues; if the provider names them differently, keep everything real.
-  let chosen = all.filter((m) => leagueOk(m.league.name));
+  // A match that belongs to an open round is always refreshed, whatever its league name,
+  // so its result arrives and the round can settle.
+  let openExt = new Set();
+  try {
+    const rows = (await env.DB.prepare(
+      "SELECT m.ext_id FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE r.status='open' AND m.ext_id IS NOT NULL"
+    ).all()).results || [];
+    openExt = new Set(rows.map((x) => String(x.ext_id)));
+  } catch (e) { /* no open rounds yet */ }
+  let chosen = all.filter((m) => leagueOk(m.league.name) || openExt.has(String(m.id)));
   if (!chosen.length) chosen = all;
   let imported = 0;
   for (const m of chosen) { await upsertMatch(env, m); imported++; }
   await note(env, { error: null, imported, seen: all.length, base: activeBase(), days, at: now() });
   return { ok: true, imported, seen: all.length };
+}
+
+// The five best leagues, by id: England, Spain, Italy, Germany, France.
+// Each id is asked for one day, so a busy day cannot push the big leagues out of the page.
+const TOP_LEAGUE_IDS = [33973, 119924, 115669, 67162, 52695];
+// The week of fixtures for the Saturday round: 7 days from startDate. First one call per
+// top league per day (5 x 7 = 35), then one general call per day as a fallback (7).
+// 42 requests in total, split into small steps to stay under the Worker subrequest limit.
+function weekTasks(startDate) {
+  const base = Date.parse(startDate + "T00:00:00Z");
+  if (!Number.isFinite(base)) return null;
+  const dates = [];
+  for (let i = 0; i < 7; i++) dates.push(new Date(base + i * 86400000).toISOString().slice(0, 10));
+  const tasks = [];
+  for (const date of dates) for (const leagueId of TOP_LEAGUE_IDS) tasks.push({ date, leagueId });
+  for (const date of dates) tasks.push({ date });
+  return tasks;
+}
+// One step of the weekly sync: up to maxCalls provider calls, progress saved in z_meta.
+export async function syncWeekStep(env, startDate, maxCalls = 12) {
+  if (!hasProvider(env)) return { error: "no_highlightly_key" };
+  const tasks = weekTasks(startDate);
+  if (!tasks) return { error: "bad_date" };
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)").run().catch(() => {});
+  const key = "hl_week:" + startDate;
+  const row = await env.DB.prepare("SELECT v FROM z_meta WHERE k=?").bind(key).first().catch(() => null);
+  let st = null;
+  try { st = row && row.v ? JSON.parse(row.v) : null; } catch (e) { st = null; }
+  if (st && st.done) return { ok: true, done: true, imported: Number(st.imported) || 0 };
+  const chosen = new Map();
+  let i = (st && Number(st.next)) || 0, calls = 0, errors = 0;
+  for (; i < tasks.length && calls < maxCalls; i++) {
+    const t = tasks[i];
+    calls++;
+    const params = t.leagueId
+      ? { leagueId: t.leagueId, date: t.date, timezone: "UTC", limit: 100 }
+      : { date: t.date, timezone: "UTC", limit: 100 };
+    const r = await hl(env, "/matches", { params, cacheMin: 60 * 12 });
+    if (r.error) { errors++; continue; }
+    for (const m of (r.data && r.data.data) || []) {
+      if (!m.league || !m.homeTeam || !m.awayTeam) continue;
+      if (BLOCKED.test(String(m.league.name || ""))) continue;
+      if (!chosen.has(Number(m.id))) chosen.set(Number(m.id), m);
+    }
+  }
+  const stmts = [...chosen.values()].map((m) => matchStmt(env, m));
+  for (let k = 0; k < stmts.length; k += 40) await env.DB.batch(stmts.slice(k, k + 40));
+  const done = i >= tasks.length;
+  const imported = ((st && Number(st.imported)) || 0) + stmts.length;
+  await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+    .bind(key, JSON.stringify({ next: i, imported, done, at: now() })).run();
+  if (done) await note(env, { error: null, imported, seen: imported, base: activeBase(), days: 7, week: startDate, at: now() });
+  return { ok: true, done, next: i, total: tasks.length, imported: stmts.length, calls, errors };
+}
+
+// Live refresh: one general call for today's fixtures updates state, clock and the
+// current score of every match stored today. Used by the cron only while a round
+// has a match in play, so it stays inside the free daily request budget.
+export async function syncLiveDay(env) {
+  if (!hasProvider(env)) return { error: "no_highlightly_key" };
+  const date = ymd(0);
+  const r = await hl(env, "/matches", { params: { date, timezone: "UTC", limit: 100 }, cacheMin: 1 });
+  if (r.error) return { error: r.error };
+  const dayStart = Math.floor(Date.parse(date + "T00:00:00Z") / 1000);
+  const stmts = [];
+  for (const m of (r.data && r.data.data) || []) {
+    if (!m.league || !m.homeTeam || !m.awayTeam) continue;
+    const k = Math.floor(Date.parse(m.date) / 1000) || 0;
+    if (k < dayStart - 4 * 3600 || k > dayStart + 30 * 3600) continue;
+    stmts.push(matchStmt(env, m));
+  }
+  for (let i = 0; i < stmts.length; i += 40) await env.DB.batch(stmts.slice(i, i + 40));
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)").run().catch(() => {});
+  await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('hl_live',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+    .bind(JSON.stringify({ imported: stmts.length, at: now() })).run().catch(() => {});
+  return { ok: true, imported: stmts.length };
 }
 
 // ---------- lineups ----------
@@ -322,8 +419,9 @@ export async function syncRatings(env, cm) {
   if (!det.error && det.data) {
     const m = det.data.data || det.data;
     const { hg, ag } = scoreOf(m.state);
-    await env.DB.prepare("UPDATE z_cmatches SET hg=?,ag=?,state=?,updated_at=? WHERE id=?")
-      .bind(hg, ag, (m.state && m.state.description) || cm.state || "", now(), cm.id).run();
+    await env.DB.prepare("UPDATE z_cmatches SET hg=?,ag=?,state=?,clock=?,updated_at=? WHERE id=?")
+      .bind(hg, ag, (m.state && m.state.description) || cm.state || "",
+        m.state && m.state.clock != null ? Number(m.state.clock) : cm.clock, now(), cm.id).run();
   }
   await env.DB.prepare("UPDATE z_cmatches SET ratings_at=? WHERE id=?").bind(now(), cm.id).run();
   return { ok: true, rated };

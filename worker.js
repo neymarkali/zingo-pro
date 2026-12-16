@@ -1,7 +1,7 @@
 // ZINGO API (rebuild). Cloudflare Worker + D1. Static design is served from ./public.
 // Tiers: free | pro | vip. Points follow the agreed rules (see POINTS / settle()).
 import { CHALLENGE_SCHEMA, handleChallenge } from "./challenges.js";
-import { syncFixtures, diagnoseLineups } from "./highlightly.js";
+import { syncFixtures, syncWeekStep, syncLiveDay, diagnoseLineups } from "./highlightly.js";
 import { emitWebhook } from "./webhooks.js";
 import { agentmailEnabled, agentInbox, sendAgentMail, handleAgentmailWebhook } from "./agentmail.js";
 
@@ -15,6 +15,18 @@ const PRIZE_SPLIT = [0.4, 0.25, 0.15];
 const MATCH_LOCK_SECONDS = 30 * 60;
 // A round is over about two hours after its last kickoff.
 const ROUND_END_AFTER = 2 * 3600;
+// Automatic weekly rounds: one round opens every Saturday at ROUND_START_HOUR (Damascus time)
+// and lasts one full week. The next round opens on the next Saturday.
+const ROUND_TZ = 3 * 3600;
+const ROUND_START_HOUR = 12;
+const ROUND_WEEKDAY = 6; // 0 = Sunday, 6 = Saturday
+const ROUND_WEEK = 7 * 86400;
+const AUTO_ROUND_OPEN_WINDOW = 24 * 3600; // retry after the slot for one day, then wait for next Saturday
+const AUTO_ROUND_MIN = 15;
+const AUTO_ROUND_MAX = 20;
+// PRO plays a bigger round: more matches than FREE, across more days when possible.
+const PRO_ROUND_MIN = 22;
+const PRO_ROUND_MAX = 28;
 const NAME_COOLDOWN_DAYS = 30;
 // PRO and VIP are granted for a week, not a month.
 const SUB_DAYS = 7;
@@ -134,7 +146,7 @@ const SCHEMA = [
     tg TEXT NOT NULL, tier TEXT NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (tg, tier))`,
   `CREATE TABLE IF NOT EXISTS z_notifs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, tg TEXT NOT NULL, kind TEXT NOT NULL,
-    title TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, read_at INTEGER)`,
+    title TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, read_at INTEGER, ref TEXT)`,
   `CREATE INDEX IF NOT EXISTS z_notifs_tg ON z_notifs(tg, id DESC)`,
   `CREATE TABLE IF NOT EXISTS z_claims (
     id INTEGER PRIMARY KEY AUTOINCREMENT, tg TEXT NOT NULL, tier TEXT NOT NULL,
@@ -216,6 +228,15 @@ async function ensureSchema(env) {
   try { await env.DB.prepare("ALTER TABLE z_players ADD COLUMN lframe TEXT").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_players ADD COLUMN boost_credits INTEGER NOT NULL DEFAULT 0").run(); } catch (e) { /* column already exists */ }
   try { await env.DB.prepare("ALTER TABLE z_rounds ADD COLUMN created_at INTEGER").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_rounds ADD COLUMN ends_at INTEGER").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("ALTER TABLE z_notifs ADD COLUMN ref TEXT").run(); } catch (e) { /* column already exists */ }
+  try { await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS z_notifs_ref ON z_notifs(tg, ref) WHERE ref IS NOT NULL").run(); } catch (e) { /* index already exists */ }
+  for (const sql of [
+    "ALTER TABLE z_cmatches ADD COLUMN league_id INTEGER",
+    "ALTER TABLE z_cmatches ADD COLUMN country_code TEXT",
+    "ALTER TABLE z_cmatches ADD COLUMN country_name TEXT",
+    "ALTER TABLE z_cmatches ADD COLUMN clock INTEGER",
+  ]) { try { await env.DB.prepare(sql).run(); } catch (e) { /* column already exists */ } }
   // friend challenge: real provider matches, photos and predicted lineups
   for (const sql of [
     "ALTER TABLE z_challenges ADD COLUMN src TEXT NOT NULL DEFAULT 'match'",
@@ -810,7 +831,7 @@ async function fcmPush(env, tg, title, body, screen) {
     const r = await fetch(url, {
       method: "POST",
       headers: { authorization: "Bearer " + auth.token, "content-type": "application/json" },
-      body: JSON.stringify({ message: { token, notification: { title, body }, data: { screen }, android: { priority: "high" } } }),
+      body: JSON.stringify({ message: { token, notification: { title, body }, data: { screen }, android: { priority: "high", notification: { icon: "ic_stat_icon", color: "#E6BF4D", sound: "default" } } } }),
     }).catch(() => null);
     if (!r) continue;
     if (r.ok) continue;
@@ -856,15 +877,25 @@ async function getRound(env, user, tier, roundId) {
   const r = roundId
     ? await env.DB.prepare("SELECT * FROM z_rounds WHERE id=? AND tier=?").bind(roundId, tier).first()
     : await env.DB.prepare("SELECT * FROM z_rounds WHERE tier=? ORDER BY (status='open') DESC, id DESC LIMIT 1").bind(tier).first();
-  if (!r) return json({ ok: true, round: null });
+  if (!r) return json({ ok: true, round: null, next_start: nextRoundSlot(now()) });
   // matches without a result first (earliest kickoff on top); a scored match sinks to the bottom
   const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? ORDER BY (hg IS NOT NULL AND ag IS NOT NULL), kickoff, id").bind(r.id).all()).results || [];
-  const endsAt = (ms.length ? Math.max(...ms.map((m) => Number(m.kickoff))) : Number(r.lock_at)) + ROUND_END_AFTER;
+  const endsAt = Number(r.ends_at) || ((ms.length ? Math.max(...ms.map((m) => Number(m.kickoff))) : Number(r.lock_at)) + ROUND_END_AFTER);
   // Total-goals guess locks for the whole round from the FIRST match kickoff.
   const roundLock = roundLockAt(r, ms);
   const picks = (await env.DB.prepare("SELECT * FROM z_picks WHERE tg=? AND round_id=?").bind(user.id, r.id).all()).results || [];
   const tot = await env.DB.prepare("SELECT guess,points FROM z_totals WHERE tg=? AND round_id=?").bind(user.id, r.id).first();
   const byMatch = Object.fromEntries(picks.map((p) => [p.match_id, p]));
+  // live state of the provider fixtures (minute clock, half time, current score)
+  const extIds = [...new Set(ms.map((m) => Number(m.ext_id)).filter(Boolean))];
+  const cmMap = new Map();
+  if (extIds.length) {
+    try {
+      const ph = extIds.map(() => "?").join(",");
+      const cr = (await env.DB.prepare("SELECT id,state,clock,hg,ag,updated_at FROM z_cmatches WHERE id IN (" + ph + ")").bind(...extIds).all()).results || [];
+      for (const x of cr) cmMap.set(Number(x.id), x);
+    } catch (e) { /* live state is optional */ }
+  }
   const settled = r.status === "settled";
   // share of players who picked each option (only counts saved picks)
   const shareOf = async (matchId) => {
@@ -887,9 +918,17 @@ async function getRound(env, user, tier, roundId) {
   if (!settled && left > 0 && left <= 3600 && hadPicks) {
     await notifOnce(env, user.id, "lock:" + r.id, "lock", "بعد ساعة يقفل التوقع", r.title + " — كمّل توقعاتك ⚽");
   }
+  let champion = null;
+  if (settled) {
+    const top = await env.DB.prepare(
+      `SELECT pl.name, COALESCE(SUM(p.points),0) + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=?1),0) AS pts
+         FROM z_picks p JOIN z_players pl ON pl.tg=p.tg WHERE p.round_id=?1 GROUP BY p.tg ORDER BY pts DESC LIMIT 1`
+    ).bind(r.id).first();
+    if (top) champion = { name: top.name || "لاعب", points: Number(top.pts) || 0 };
+  }
   return json({
     ok: true,
-    round: { id: r.id, tier: r.tier, title: r.title, lock_at: roundLock, ends_at: endsAt, status: r.status, locked: now() >= roundLock, total_goals: settled ? r.total_goals : null },
+    round: { id: r.id, tier: r.tier, title: r.title, lock_at: roundLock, ends_at: endsAt, status: r.status, locked: now() >= roundLock, total_goals: settled ? r.total_goals : null, next_start: settled ? nextRoundSlot(now()) : null, champion },
     double: dbl ? { match_id: dbl.match_id, announced_at: dbl.announced_at } : null,
     matches: await Promise.all(ms.map(async (m) => {
       const closed = settled || matchLocked(m);
@@ -902,6 +941,11 @@ async function getRound(env, user, tier, roundId) {
         top_reason: closed ? await topReason(env, m.id) : null,
         points: tier === "vip" && m.ph ? dynPoints(m) : null,
         result: m.hg != null && m.ag != null ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards, scored: !!m.scored } : null,
+        live: (() => {
+          const cm = cmMap.get(Number(m.ext_id));
+          if (!cm) return null;
+          return { state: cm.state || null, clock: cm.clock != null ? Number(cm.clock) : null, hg: cm.hg != null ? Number(cm.hg) : null, ag: cm.ag != null ? Number(cm.ag) : null, updated_at: Number(cm.updated_at) || null };
+        })(),
         pick: byMatch[m.id] ? pickOut(byMatch[m.id]) : null,
       };
     })),
@@ -1000,7 +1044,8 @@ async function publicPlayer(env, key) {
   const titles = await titleStats(env, p.tg);
   const titleFrame = titleFrameOn(titles) ? TITLE_FRAME : null;
   const allFrames = titleFrame ? [...new Set([...frames, titleFrame])] : frames;
-  return json({ ok: true, name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, level: level.level, xp: level.xp, achievements, frames: allFrames, titles });
+  const history = await playerRoundHistory(env, p.tg);
+  return json({ ok: true, name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, level: level.level, xp: level.xp, achievements, frames: allFrames, titles, history });
 }
 
 // What the top three win at the end of the week, shown under the ranking.
@@ -1199,6 +1244,34 @@ async function titleStats(env, tg) {
   return (await titleStatsMany(env, [tg])).get(String(tg)) || { titles: 0, podiums: 0, played: 0 };
 }
 
+async function playerRoundHistory(env, tg) {
+  const rounds = (await env.DB.prepare("SELECT id, title, tier, lock_at FROM z_rounds WHERE status='settled' ORDER BY id DESC").all()).results || [];
+  const roundMap = new Map(rounds.map((r) => [Number(r.id), r]));
+  const rows = (await env.DB.prepare(
+    `SELECT p.round_id AS rid, p.tg AS tg,
+       COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=p.tg AND round_id=p.round_id),0)
+       + COALESCE((SELECT points FROM z_totals WHERE tg=p.tg AND round_id=p.round_id),0) AS pts,
+       COALESCE(pl.name,'') AS pname
+     FROM (SELECT DISTINCT round_id, tg FROM z_picks UNION SELECT DISTINCT round_id, tg FROM z_totals) p
+     JOIN z_rounds r ON r.id=p.round_id AND r.status='settled'
+     LEFT JOIN z_players pl ON pl.tg=p.tg
+     ORDER BY p.round_id, pts DESC, pname`
+  ).all()).results || [];
+  const admins = adminIds(env);
+  const out = [];
+  let rid = null, pos = 0;
+  for (const x of rows) {
+    if (Number(x.rid) !== rid) { rid = Number(x.rid); pos = 0; }
+    if (admins.has(String(x.tg))) continue;
+    pos++;
+    if (String(x.tg) !== String(tg)) continue;
+    const r = roundMap.get(Number(x.rid));
+    if (!r) continue;
+    out.push({ round_id: Number(x.rid), title: r.title || ("جولة " + r.id), tier: r.tier, rank: pos, points: Number(x.pts) || 0, lock_at: r.lock_at || null });
+  }
+  return out.slice(0, 30);
+}
+
 // ---------- rank / classes ----------
 async function rankMe(env, user) {
   const s = seasonId();
@@ -1242,6 +1315,21 @@ async function adminRound(env, b) {
   });
   await env.DB.batch(stmts);
   return json({ ok: true, round_id: id });
+}
+
+// Admin: add one match to an open round (the automatic picker fills the rest).
+async function adminAddMatch(env, b) {
+  const r = await env.DB.prepare("SELECT * FROM z_rounds WHERE id=?").bind(Number(b && b.round_id)).first();
+  if (!r) return fail("round_not_found", 404);
+  if (r.status !== "open") return fail("round_closed", 409);
+  const home = String((b && b.home) || "").trim(), away = String((b && b.away) || "").trim();
+  const kickoff = Number(b && b.kickoff);
+  if (!home || !away || !Number.isFinite(kickoff) || kickoff <= 0) return fail("bad_match");
+  const d = 3; // equal teams: VIP odds start balanced, as with the manual round form
+  const ph0 = 1 / (1 + Math.pow(10, -d / 12)), pd = 0.3, rr = 1 - pd;
+  const ins = await env.DB.prepare("INSERT INTO z_matches (round_id,home,away,kickoff,cor_line,car_line,ph,pd,pa,ext_id,home_crest,away_crest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(r.id, home, away, kickoff, b.cor_line ?? 9.5, b.car_line ?? 4.5, rr * ph0, pd, rr * (1 - ph0), b.ext_id ? Number(b.ext_id) : null, b.home_crest || null, b.away_crest || null).run();
+  return json({ ok: true, round_id: r.id, match_id: ins.meta.last_row_id });
 }
 
 const resultGoal = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 99 ? n : null; };
@@ -1310,6 +1398,19 @@ async function adminSettle(env, b, ctx) {
 // Scores every match that already has a result and settles the round once none is missing.
 // Shared by the admin save button and the automatic provider sync.
 async function finalizeRound(env, r, ctx) {
+  if (r.status === "settled") return { ok: true, settled: false, already: true };
+  // A cron run, a round page refresh and the admin button can arrive together.
+  // Only one settlement runs; the others stop here, so notifications and the
+  // channel post go out once.
+  const lockKey = "settle_lock:" + r.id;
+  const lock = await env.DB.prepare("INSERT OR IGNORE INTO z_meta (k,v) VALUES (?,?)").bind(lockKey, String(now())).run().catch(() => null);
+  if (lock && lock.meta && Number(lock.meta.changes) === 0) {
+    const cur = await env.DB.prepare("SELECT v FROM z_meta WHERE k=?").bind(lockKey).first().catch(() => null);
+    if (cur && now() - Number(cur.v) < 120) return { ok: true, settled: false, busy: true };
+    await env.DB.prepare("UPDATE z_meta SET v=? WHERE k=?").bind(String(now()), lockKey).run().catch(() => {});
+  }
+  const fresh = await env.DB.prepare("SELECT status FROM z_rounds WHERE id=?").bind(r.id).first().catch(() => null);
+  if (fresh && fresh.status === "settled") return { ok: true, settled: false, already: true };
   const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=?").bind(r.id).all()).results || [];
   let scored = 0;
   for (const m of ms) {
@@ -1318,6 +1419,8 @@ async function finalizeRound(env, r, ctx) {
   }
   const pending = ms.filter((m) => m.hg == null || m.ag == null).length;
   if (pending) return { ok: true, settled: false, pending, scored, total_goals: null };
+  // The round settles as soon as the last match has a result: the champion, titles
+  // and prizes go out right then. The next round still opens on the next Saturday.
   // total goals: nearest guess wins 3/2/1 depending on distance (0/1/2); ties share the same points
   const total = ms.reduce((s, m) => s + m.hg + m.ag, 0);
   const tots = (await env.DB.prepare("SELECT * FROM z_totals WHERE round_id=?").bind(r.id).all()).results || [];
@@ -1325,7 +1428,9 @@ async function finalizeRound(env, r, ctx) {
   const ups = [];
   for (const t of tots) {
     const d = Math.abs(t.guess - total);
-    ups.push(env.DB.prepare("UPDATE z_totals SET points=? WHERE tg=? AND round_id=?").bind(d === best && best <= 2 ? TOTAL_POINTS[best] : 0, t.tg, r.id));
+    // the nearest guess always wins something: exact 3, off by one 2, anything else 1.
+    const pts = d === best ? TOTAL_POINTS[Math.min(d, 2)] : 0;
+    ups.push(env.DB.prepare("UPDATE z_totals SET points=? WHERE tg=? AND round_id=?").bind(pts, t.tg, r.id));
   }
   ups.push(env.DB.prepare("UPDATE z_rounds SET status='settled', total_goals=? WHERE id=?").bind(total, r.id));
   if (ups.length) await env.DB.batch(ups);
@@ -1353,7 +1458,7 @@ async function finalizeRound(env, r, ctx) {
   const top = board.length ? String(board[0].tg) : "";
   for (const tg of tgs) {
     const mine = board.find((x) => String(x.tg) === String(tg));
-    await addNotif(env, tg, "round", "خلصت " + r.title, "نقاطك " + (mine ? Number(mine.points) || 0 : 0) + (String(tg) === top ? " · مركزك الأول 🏆" : ""));
+    await addNotif(env, tg, "round", "خلصت " + r.title + " · " + String(r.tier).toUpperCase(), "نقاطك " + (mine ? Number(mine.points) || 0 : 0) + (String(tg) === top ? " · مركزك الأول 🏆" : ""), "round:" + r.id);
   }
   // the crowd blamed the analysts: the most voted reason of the round earns a badge
   try {
@@ -1761,14 +1866,13 @@ async function badgesOf(env, tg) {
   return ((await env.DB.prepare("SELECT badge FROM z_badges WHERE tg=?").bind(tg).all()).results || []).map((x) => x.badge);
 }
 
-// ---------- Telegram: the bot posts the round, the audience calls and the result ----------
-// Resolve the target channel: prefer the Worker env var, fall back to the id we captured
-// automatically from a channel_post update (so the owner never has to type it by hand).
+// ---------- Telegram: channel (few high-value posts) + bot broadcast (routine posts) ----------
+// Channel: only the posts worth enabling notifications for (round results).
 async function channelChatId(env) {
   if (env && env.TG_CHANNEL_ID) return String(env.TG_CHANNEL_ID).trim();
   try { return (await getMeta(env, "tg_channel_id", "")).trim(); } catch (e) { return ""; }
 }
-async function postChannel(env, text, buttons) {
+async function postToChannel(env, text, buttons) {
   const chat = await channelChatId(env);
   if (!chat) return false;
   const payload = { chat_id: chat, text, parse_mode: "HTML", disable_web_page_preview: true };
@@ -1778,6 +1882,33 @@ async function postChannel(env, text, buttons) {
     if (r && r.ok) return true;
   }
   return false;
+}
+// Bot broadcast: routine posts go directly to users via the bot (DM).
+async function botRecipients(env) {
+  const ids = new Set();
+  try {
+    const rows = await env.DB.prepare("SELECT tg FROM z_contacts").all();
+    for (const r of (rows && rows.results) || []) if (r && r.tg) ids.add(String(r.tg));
+  } catch (e) { /* ignore */ }
+  try {
+    const rows = await env.DB.prepare("SELECT tg FROM z_players").all();
+    for (const r of (rows && rows.results) || []) if (r && r.tg) ids.add(String(r.tg));
+  } catch (e) { /* ignore */ }
+  return [...ids];
+}
+async function postToBot(env, text, buttons) {
+  const ids = await botRecipients(env);
+  if (!ids.length) return false;
+  const payload = { text, parse_mode: "HTML", disable_web_page_preview: true };
+  if (buttons && buttons.length) payload.reply_markup = { inline_keyboard: buttons };
+  let sent = 0;
+  for (const id of ids) {
+    for (const token of botTokens(env)) {
+      const r = await tgCallWith(env, token, "sendMessage", { ...payload, chat_id: id });
+      if (r && r.ok) { sent++; break; }
+    }
+  }
+  return sent > 0;
 }
 async function postRoundToChannel(env, r) {
   const q = await env.DB.prepare(
@@ -1792,7 +1923,7 @@ async function postRoundToChannel(env, r) {
   const apk = await getApkUrl(env);
   const btns = [[{ text: "🏆 الترتيب الكامل", url: appLink(env, { s: "ranking", tier: r.tier }) }], [{ text: "⚽ الجولة الجاية", url: appLink(env, { s: "matches", tier: r.tier }) }]];
   if (apk) btns.push([{ text: "📱 تحميل التطبيق", url: apk }]);
-  return postChannel(env, text, btns);
+  return postToChannel(env, text, btns);
 }
 async function postAudienceToChannel(env, r) {
   const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? ORDER BY kickoff, id").bind(r.id).all()).results || [];
@@ -1810,7 +1941,19 @@ async function postAudienceToChannel(env, r) {
   const apk = await getApkUrl(env);
   const btns = [[{ text: "👥 شوف النسب بالتطبيق", url: appLink(env, { s: "matches", tier: r.tier }) }]];
   if (apk) btns.push([{ text: "📱 تحميل التطبيق", url: apk }]);
-  return postChannel(env, text, btns);
+  return postToBot(env, text, btns);
+}
+
+// A new day's round opened: tell the players through the bot (one message, FREE round).
+async function postRoundOpen(env, r) {
+  const ms = (await env.DB.prepare("SELECT * FROM z_matches WHERE round_id=? ORDER BY kickoff, id").bind(r.id).all()).results || [];
+  if (!ms.length) return false;
+  const lines = ms.slice(0, 8).map((m) => "⚽ " + m.home + " vs " + m.away + " — " + new Date(Number(m.kickoff) * 1000).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Baghdad" }));
+  const text = "<b>🚀 جولة جديدة · " + r.title + "</b>\nالتوقعات فتحت:\n\n" + lines.join("\n") + "\n\nتوقّع النتائج ونافس 👇";
+  const apk = await getApkUrl(env);
+  const btns = [[{ text: "⚽ توقع الآن", url: appLink(env, { s: "matches", tier: r.tier }) }]];
+  if (apk) btns.push([{ text: "📱 تحميل التطبيق", url: apk }]);
+  return postToBot(env, text, btns);
 }
 
 // ---------- channel engagement: daily digest + weekly recap ----------
@@ -1826,7 +1969,7 @@ async function postDailyDigest(env) {
   const apk = await getApkUrl(env);
   const btns = [[{ text: "⚽ توقع الآن", url: appLink(env, { s: "matches" }) }]];
   if (apk) btns.push([{ text: "📱 تحميل التطبيق", url: apk }]);
-  return postChannel(env, text, btns);
+  return postToBot(env, text, btns);
 }
 
 // Weekly recap: every Monday (Damascus time) posts last week's top 5 players.
@@ -1843,16 +1986,17 @@ async function postWeeklyRecap(env) {
   const apk = await getApkUrl(env);
   const btns = [[{ text: "🏆 الترتيب", url: appLink(env, { s: "ranking" }) }]];
   if (apk) btns.push([{ text: "📱 تحميل", url: apk }]);
-  return postChannel(env, text, btns);
+  return postToBot(env, text, btns);
 }
 
 // ---------- notifications (جرس التنبيهات) ----------
 // One row per player: the bell shows how many are still unread.
-async function addNotif(env, tg, kind, title, body) {
+async function addNotif(env, tg, kind, title, body, ref) {
   try {
     // every type can be switched off from the app settings
     if (!(await notifPrefOn(env, tg, kind))) return;
-    await env.DB.prepare("INSERT INTO z_notifs (tg,kind,title,body,at) VALUES (?,?,?,?,?)").bind(String(tg), kind, title, String(body || ""), now()).run();
+    const res = await env.DB.prepare("INSERT OR IGNORE INTO z_notifs (tg,kind,title,body,at,ref) VALUES (?,?,?,?,?,?)").bind(String(tg), kind, title, String(body || ""), now(), ref || null).run();
+    if (res && res.meta && Number(res.meta.changes) === 0) return; // same event already delivered
     await pushOut(env, tg, kind, title, String(body || ""));
   } catch (e) { /* a notification must never break the action it reports */ }
 }
@@ -1968,11 +2112,34 @@ async function adminGrant(env, b) {
 
 async function adminRounds(env) {
   const rs = (await env.DB.prepare("SELECT * FROM z_rounds ORDER BY id DESC LIMIT 12").all()).results || [];
+  const admins = adminIds(env);
   const out = [];
   for (const r of rs) {
     const ms = (await env.DB.prepare("SELECT id,home,away,kickoff,hg,ag,corners,cards,scored FROM z_matches WHERE round_id=? ORDER BY (hg IS NOT NULL AND ag IS NOT NULL), kickoff, id").bind(r.id).all()).results || [];
-    const c = await env.DB.prepare("SELECT COUNT(DISTINCT tg) n FROM (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)").bind(r.id).first();
-    out.push({ id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, status: r.status, total_goals: r.total_goals, players: c ? c.n : 0, matches: ms });
+    const players = (await env.DB.prepare("SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1").bind(r.id).all()).results || [];
+    const nPlayers = players.filter((x) => !admins.has(String(x.tg))).length;
+    const pool = nPlayers * ENTRY_FEE;
+    const prizes = PRIZE_SPLIT.map((p) => Math.round(pool * p));
+    // winners of a settled round (the owner is never ranked)
+    let top = [];
+    if (r.status === "settled") {
+      const rows = (await env.DB.prepare(
+        `SELECT pl.tg, pl.name, COALESCE((SELECT SUM(points) FROM z_picks WHERE tg=pl.tg AND round_id=?1),0)
+           + COALESCE((SELECT points FROM z_totals WHERE tg=pl.tg AND round_id=?1),0) AS pts
+           FROM z_players pl
+          WHERE pl.tg IN (SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1)
+          ORDER BY pts DESC, pl.name LIMIT 6`
+      ).bind(r.id).all()).results || [];
+      top = rows.filter((x) => !admins.has(String(x.tg))).slice(0, 3).map((x, i) => ({ rank: i + 1, name: x.name || "لاعب", points: Number(x.pts) || 0 }));
+    }
+    // prize requests of this round, with the wallet number that the transfer goes to
+    const claims = (await env.DB.prepare(
+      "SELECT c.*, p.name FROM z_claims c LEFT JOIN z_players p ON p.tg=c.tg WHERE c.round_id=? ORDER BY c.id DESC"
+    ).bind(r.id).all()).results || [];
+    out.push({
+      id: r.id, tier: r.tier, title: r.title, lock_at: r.lock_at, ends_at: r.ends_at, status: r.status, total_goals: r.total_goals,
+      players: nPlayers, pool, prizes, prize_lines: prizeLines(r.tier, prizes, nPlayers), top, claims, matches: ms,
+    });
   }
   return json({ ok: true, rounds: out });
 }
@@ -2154,6 +2321,285 @@ async function adminFetchResults(env, q, ctx) {
 }
 
 // ---------- router ----------
+// ---------- automatic weekly rounds ----------
+// Most recent Saturday start slot <= t (ROUND_START_HOUR, Damascus time).
+const roundSlotFloor = (t) => {
+  const local = t + ROUND_TZ;
+  const dayNum = Math.floor(local / 86400);
+  const weekday = (((dayNum + 4) % 7) + 7) % 7; // 1970-01-01 was a Thursday (4)
+  const back = (weekday - ROUND_WEEKDAY + 7) % 7;
+  let slot = (dayNum - back) * 86400 + ROUND_START_HOUR * 3600 - ROUND_TZ;
+  if (slot > t) slot -= ROUND_WEEK;
+  return slot;
+};
+const nextRoundSlot = (t) => roundSlotFloor(t) + ROUND_WEEK;
+
+const AUTO_BLOCKED = /(women|feminine|u1[5-9]|u2[0-3]|reserve|youth|friendly|qualification|\bcup\b)/i;
+// The best leagues, in order. "Premier League" is the name of many leagues, so the
+// stored country and the provider league id are part of the check.
+const AUTO_LEAGUES = [
+  { name: /^premier league$/i, cc: ["GB-ENG", "GB"], cn: ["england"], ids: [33973] },
+  { name: /^(la liga|laliga)$/i, cc: ["ES"], cn: ["spain"], ids: [119924] },
+  { name: /^serie a$/i, cc: ["IT"], cn: ["italy"], ids: [115669] },
+  { name: /^bundesliga$/i, cc: ["DE"], cn: ["germany"], ids: [67162] },
+  { name: /^ligue 1$/i, cc: ["FR"], cn: ["france"], ids: [52695] },
+];
+function autoLeagueRank(r) {
+  const id = Number(r.league_id) || 0;
+  const nm = String(r.league || "").trim();
+  const cc = String(r.country_code || "").trim().toUpperCase();
+  const cn = String(r.country_name || "").trim().toLowerCase();
+  for (let i = 0; i < AUTO_LEAGUES.length; i++) {
+    const lg = AUTO_LEAGUES[i];
+    if (id && lg.ids.includes(id)) return i;
+    if (!lg.name.test(nm)) continue;
+    if (!cc && !cn) return i; // old row saved before the country was stored
+    if (lg.cc.includes(cc) || lg.cn.includes(cn)) return i;
+  }
+  return 99;
+}
+// Pick the week's fixtures from the stored Highlightly feed: 15 to 20 matches from the
+// best three leagues that have games. Matches are taken from every day of the week in
+// turn, so the round never ends in the first two days when later games exist. If the
+// best three have fewer than 15 matches, the next leagues top the round up.
+async function autoPickFixtures(env, from, to) {
+  const nowSec = now();
+  const rows = (await env.DB.prepare(
+    "SELECT id,league,league_id,country_code,country_name,home,away,home_logo,away_logo,kickoff,state FROM z_cmatches WHERE kickoff BETWEEN ? AND ? ORDER BY kickoff"
+  ).bind(from, to).all()).results || [];
+  const usable = rows.filter((r) => {
+    const k = Number(r.kickoff);
+    if (!Number.isFinite(k) || k < nowSec + MATCH_LOCK_SECONDS) return false;
+    const st = String(r.state || "").toLowerCase();
+    if (st && !st.startsWith("not started") && !st.startsWith("scheduled") && !st.startsWith("pre-match")) return false;
+    if (AUTO_BLOCKED.test(String(r.league || ""))) return false;
+    return true;
+  });
+  const pref = AUTO_LEAGUES.map(() => []);
+  const rest = [];
+  for (const r of usable) {
+    const rank = autoLeagueRank(r);
+    if (rank < AUTO_LEAGUES.length) pref[rank].push(r); else rest.push(r);
+  }
+  const byKick = (a, b) => Number(a.kickoff) - Number(b.kickoff);
+  for (const arr of pref) arr.sort(byKick);
+  rest.sort(byKick);
+  const present = pref.filter((a) => a.length);
+  // best three leagues first; too few matches: the next leagues join in
+  let candidates = present.slice(0, 3).flat();
+  for (const arr of [...present.slice(3), ...(rest.length ? [rest] : [])]) {
+    if (candidates.length >= AUTO_ROUND_MIN) break;
+    candidates = candidates.concat(arr);
+  }
+  // group by Damascus day and take one from each day in turn
+  const startDay = Math.floor((Number(from) + ROUND_TZ) / 86400);
+  const dayOf = (r) => Math.floor((Number(r.kickoff) + ROUND_TZ) / 86400) - startDay;
+  const ranked = (a, b) => autoLeagueRank(a) - autoLeagueRank(b) || Number(a.kickoff) - Number(b.kickoff);
+  const byDay = new Map();
+  for (const r of candidates) {
+    const d = dayOf(r);
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).push(r);
+  }
+  const dayKeys = [...byDay.keys()].sort((a, b) => a - b);
+  for (const k of dayKeys) byDay.get(k).sort(ranked);
+  const picked = [];
+  const seen = new Set();
+  let moved = true;
+  while (picked.length < AUTO_ROUND_MAX && moved) {
+    moved = false;
+    for (const k of dayKeys) {
+      if (picked.length >= AUTO_ROUND_MAX) break;
+      const arr = byDay.get(k);
+      if (!arr.length) continue;
+      const r = arr.shift();
+      seen.add(r.id);
+      picked.push(r);
+      moved = true;
+    }
+  }
+  // if every pick still sits inside the first two days, swap early picks for up to
+  // three matches on day 3 or later from the rest of the fixtures
+  const lastDay = picked.length ? Math.max(...picked.map(dayOf)) : -1;
+  if (lastDay < 2) {
+    const late = usable
+      .filter((r) => !seen.has(r.id) && dayOf(r) >= 2)
+      .sort((a, b) => dayOf(a) - dayOf(b) || ranked(a, b))
+      .slice(0, 3);
+    for (const r of late) {
+      if (picked.length >= AUTO_ROUND_MAX) {
+        const at = picked.findIndex((x) => dayOf(x) < 2);
+        if (at === -1) break;
+        seen.delete(picked[at].id);
+        picked.splice(at, 1);
+      }
+      seen.add(r.id);
+      picked.push(r);
+    }
+  }
+  picked.sort(byKick);
+  return { list: picked.map((r) => ({
+    ext_id: r.id, home: r.home, away: r.away, home_crest: r.home_logo || null, away_crest: r.away_logo || null,
+    kickoff: Number(r.kickoff), comp: r.league,
+  })), error: null };
+}
+
+// PRO picker: more matches than FREE (22-28) from the best five leagues, spread over the
+// days of the week and stretched to a fourth day when fixtures exist. It shares only a
+// minority of FREE's matches (some of the strong weekend games), so the two rounds differ.
+async function autoPickPro(env, from, to, freeList) {
+  const nowSec = now();
+  const rows = (await env.DB.prepare(
+    "SELECT id,league,league_id,country_code,country_name,home,away,home_logo,away_logo,kickoff,state FROM z_cmatches WHERE kickoff BETWEEN ? AND ? ORDER BY kickoff"
+  ).bind(from, to).all()).results || [];
+  const usable = rows.filter((r) => {
+    const k = Number(r.kickoff);
+    if (!Number.isFinite(k) || k < nowSec + MATCH_LOCK_SECONDS) return false;
+    const st = String(r.state || "").toLowerCase();
+    if (st && !st.startsWith("not started") && !st.startsWith("scheduled") && !st.startsWith("pre-match")) return false;
+    if (AUTO_BLOCKED.test(String(r.league || ""))) return false;
+    return true;
+  });
+  const freeN = (freeList || []).length;
+  const targetMin = Math.max(PRO_ROUND_MIN, Math.min(PRO_ROUND_MAX, freeN + 4));
+  const targetMax = PRO_ROUND_MAX;
+  const byKick = (a, b) => Number(a.kickoff) - Number(b.kickoff);
+  // PRO also uses two good extra leagues (Eredivisie, Primeira Liga) and, on later days
+  // only, the remaining top-division leagues, so the round reaches a fourth day.
+  const extraOk = (r) => [75672, 80778].includes(Number(r.league_id)) || /^(eredivisie|primeira liga)$/i.test(String(r.league || ""));
+  const lateOk = (r) => extraOk(r) || /(ligue 1|pro league)/i.test(String(r.league || ""));
+  const proRank = (r) => { const k = autoLeagueRank(r); return k < AUTO_LEAGUES.length ? k : 5; };
+  const ranked = (a, b) => proRank(a) - proRank(b) || byKick(a, b);
+  const startDay = Math.floor((Number(from) + ROUND_TZ) / 86400);
+  const dayOf = (r) => Math.floor((Number(r.kickoff) + ROUND_TZ) / 86400) - startDay;
+  const freeIds = new Set((freeList || []).map((m) => Number(m.ext_id)).filter(Boolean));
+  const main = usable.filter((r) => autoLeagueRank(r) < AUTO_LEAGUES.length || extraOk(r));
+  const rest = usable.filter((r) => autoLeagueRank(r) >= AUTO_LEAGUES.length && !extraOk(r));
+  let pool = main.slice();
+  if (pool.length < targetMin) pool = pool.concat(rest.slice().sort(ranked));
+  const usableById = new Map(usable.map((r) => [Number(r.id), r]));
+  const freeRows = (freeList || []).map((m) => usableById.get(Number(m.ext_id))).filter(Boolean).sort(byKick);
+  // keep a minority of FREE's matches (about 40%, at most 8): the strong weekend picks stay,
+  // the rest are different
+  const keepN = Math.min(8, Math.max(1, Math.round(freeRows.length * 0.4)));
+  const keepIds = new Set();
+  for (let i = 1; i < freeRows.length && keepIds.size < keepN; i += 2) keepIds.add(Number(freeRows[i].id));
+  for (let i = 0; i < freeRows.length && keepIds.size < keepN; i++) keepIds.add(Number(freeRows[i].id));
+  const picked = [];
+  const seen = new Set();
+  const add = (r) => { if (r && !seen.has(r.id)) { seen.add(r.id); picked.push(r); } };
+  for (const r of freeRows) if (keepIds.has(Number(r.id))) add(r);
+  // non-FREE matches only: the two rounds differ
+  const remaining = pool.filter((r) => !seen.has(Number(r.id)) && !freeIds.has(Number(r.id))).sort(ranked);
+  const byDay = new Map();
+  for (const r of remaining) {
+    const d = dayOf(r);
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).push(r);
+  }
+  const dayKeys = [...byDay.keys()].sort((a, b) => a - b);
+  for (const k of dayKeys) byDay.get(k).sort(ranked);
+  let moved = true;
+  while (picked.length < targetMax && moved) {
+    moved = false;
+    for (const k of dayKeys) {
+      if (picked.length >= targetMax) break;
+      const arr = byDay.get(k);
+      if (!arr.length) continue;
+      add(arr.shift());
+      moved = true;
+    }
+  }
+  if (picked.length < targetMin) for (const r of remaining) { if (picked.length >= targetMin) break; add(r); }
+  // stretch to a fourth day when fixtures exist: swap up to 3 early picks for matches on day 3+
+  const lastDay = picked.length ? Math.max(...picked.map(dayOf)) : -1;
+  if (lastDay < 3) {
+    const late = usable
+      .filter((r) => !seen.has(Number(r.id)) && !freeIds.has(Number(r.id)) && dayOf(r) >= 3 && dayOf(r) <= 6 && (lateOk(r) || autoLeagueRank(r) < AUTO_LEAGUES.length))
+      .sort((a, b) => dayOf(a) - dayOf(b) || ranked(a, b))
+      .slice(0, 3);
+    for (const r of late) {
+      const at = picked.findIndex((x) => dayOf(x) <= 1 && !keepIds.has(Number(x.id)));
+      if (at === -1) { if (picked.length < targetMax) add(r); continue; }
+      seen.delete(picked[at].id);
+      picked.splice(at, 1);
+      add(r);
+    }
+  }
+  picked.sort(byKick);
+  return { list: picked.map((r) => ({
+    ext_id: r.id, home: r.home, away: r.away, home_crest: r.home_logo || null, away_crest: r.away_logo || null,
+    kickoff: Number(r.kickoff), comp: r.league,
+  })), error: null };
+}
+
+async function createAutoRound(env, tier, list, slot) {
+  const lk = Math.min(...list.map((m) => Number(m.kickoff))) - MATCH_LOCK_SECONDS;
+  const ends = slot + ROUND_WEEK;
+  const cnt = await env.DB.prepare("SELECT COUNT(*) n FROM z_rounds WHERE tier=?").bind(tier).first();
+  const title = "الجولة " + ((cnt ? Number(cnt.n) : 0) + 1);
+  const rr = await env.DB.prepare("INSERT INTO z_rounds (tier,title,lock_at,ends_at,created_at) VALUES (?,?,?,?,?)").bind(tier, title, lk, ends, now()).run();
+  const id = rr.meta.last_row_id;
+  const rnd = (a) => a.sort(() => Math.random() - 0.5);
+  const d = 3; // equal teams: balanced VIP odds
+  const ph0 = 1 / (1 + Math.pow(10, -d / 12)), pd = 0.3, r = 1 - pd;
+  const stmts = rnd([...list]).map((m) => env.DB.prepare("INSERT INTO z_matches (round_id,home,away,kickoff,cor_line,car_line,ph,pd,pa,ext_id,home_crest,away_crest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(id, m.home, m.away, Number(m.kickoff), 9.5, 4.5, r * ph0, pd, r * (1 - ph0), m.ext_id ? Number(m.ext_id) : null, m.home_crest || null, m.away_crest || null));
+  await env.DB.batch(stmts);
+  return { id, tier, title, lock_at: lk, ends_at: ends, matches: list.length };
+}
+
+async function autoOpenRounds(env) {
+  if (!env.FOOTBALL_DATA_ORG_TOKEN && !env.HIGHLIGHTLY_KEY) return { skipped: "no_provider" };
+  try { await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)").run(); } catch (e) { /* exists */ }
+  const t = now();
+  const slot = roundSlotFloor(t);
+  const opened = [];
+  let freeList = [];
+  // VIP is paused: no VIP rounds open or publish for now.
+  for (const tier of ["free", "pro"]) {
+    const open = await env.DB.prepare("SELECT id FROM z_rounds WHERE tier=? AND status='open' LIMIT 1").bind(tier).first();
+    if (open) {
+      if (tier === "free") {
+        const ms = (await env.DB.prepare("SELECT ext_id,kickoff FROM z_matches WHERE round_id=? AND ext_id IS NOT NULL").bind(open.id).all()).results || [];
+        freeList = ms.map((m) => ({ ext_id: m.ext_id, kickoff: Number(m.kickoff) }));
+      }
+      continue; // one open round per tier at a time
+    }
+    const key = "auto_round_slot:" + tier;
+    const seen = await env.DB.prepare("SELECT v FROM z_meta WHERE k=?").bind(key).first().catch(() => null);
+    if (seen && Number(seen.v) >= slot) continue; // this Saturday slot was already handled
+    if (t > slot + AUTO_ROUND_OPEN_WINDOW) {
+      // the slot passed with no round: skip this week and wait for next Saturday
+      await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(key, String(slot)).run();
+      continue;
+    }
+    const from = Math.max(t, slot) + MATCH_LOCK_SECONDS, to = slot + ROUND_WEEK;
+    let pick;
+    if (tier === "pro") {
+      if (!freeList.length) {
+        const fr = await env.DB.prepare("SELECT id FROM z_rounds WHERE tier='free' ORDER BY id DESC LIMIT 1").first();
+        if (fr) {
+          const ms = (await env.DB.prepare("SELECT ext_id,kickoff FROM z_matches WHERE round_id=? AND ext_id IS NOT NULL").bind(fr.id).all()).results || [];
+          freeList = ms.map((m) => ({ ext_id: m.ext_id, kickoff: Number(m.kickoff) }));
+        }
+      }
+      pick = await autoPickPro(env, from, to, freeList);
+    } else {
+      pick = await autoPickFixtures(env, from, to);
+    }
+    if (!pick.list.length) continue; // no fixtures yet: retry on the next cron run
+    await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(key, String(slot)).run();
+    const r = await createAutoRound(env, tier, pick.list, slot);
+    opened.push(r);
+    if (tier === "free") {
+      freeList = pick.list;
+      try { await postRoundOpen(env, r); } catch (e) { /* posting is best-effort */ }
+    }
+  }
+  return { opened };
+}
+
 // ---------- automatic results (no admin click) ----------
 // A match is polled once it is past 90 minutes. As soon as the provider marks it
 // FINISHED its score is saved, every pick is scored, and the round settles itself
@@ -2196,8 +2642,28 @@ async function providerIdFor(env, m) {
   return null;
 }
 
+// Highlightly result for a ZINGO match: by ext_id (= z_cmatches.id) or by teams + kickoff.
+// Returns found=true even while the match is not finished yet, so we never fall through
+// to football-data for a Highlightly match.
+async function hlResultOf(env, m) {
+  let cm = null;
+  if (m.ext_id) cm = await env.DB.prepare("SELECT * FROM z_cmatches WHERE id=?").bind(Number(m.ext_id)).first().catch(() => null);
+  if (!cm) {
+    const day = new Date(Number(m.kickoff) * 1000).toISOString().slice(0, 10);
+    const a = Math.floor(Date.parse(day + "T00:00:00Z") / 1000) - 86400;
+    const b = a + 3 * 86400;
+    const rows = (await env.DB.prepare("SELECT * FROM z_cmatches WHERE kickoff BETWEEN ? AND ?").bind(a, b).all().catch(() => ({ results: [] }))).results || [];
+    cm = rows.find((x) => Math.abs(Number(x.kickoff) - Number(m.kickoff)) < 6 * 3600 && sameName(x.home, m.home) && sameName(x.away, m.away)) || null;
+    if (cm) await env.DB.prepare("UPDATE z_matches SET ext_id=? WHERE id=?").bind(cm.id, m.id).run().catch(() => {});
+  }
+  if (!cm) return { found: false };
+  const st = String(cm.state || "").toLowerCase();
+  const done = st.startsWith("finished") && cm.hg != null && cm.ag != null;
+  return { found: true, hg: done ? Number(cm.hg) : null, ag: done ? Number(cm.ag) : null };
+}
+
 async function autoResults(env, { force = false, limit = 8 } = {}) {
-  if (!env.FOOTBALL_DATA_ORG_TOKEN) return { error: "no_football_token" };
+  if (!env.FOOTBALL_DATA_ORG_TOKEN && !env.HIGHLIGHTLY_KEY) return { error: "no_provider" };
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)").run();
   const last = await env.DB.prepare("SELECT v FROM z_meta WHERE k='auto_results'").first().catch(() => null);
   const at = last && last.v ? Number(JSON.parse(last.v).at) || 0 : 0;
@@ -2210,15 +2676,22 @@ async function autoResults(env, { force = false, limit = 8 } = {}) {
   const touched = new Set();
   let checked = 0, filled = 0, error = null;
   for (const m of due) {
-    const extId = await providerIdFor(env, m);
-    if (!extId) continue;
-    const r = await fdo(env, "/matches/" + extId);
-    if (r.error) { error = r.error; break; } // bad token / quota: stop this pass
-    checked++;
-    const g = r.data || {};
-    const ft = g.score && g.score.fullTime;
-    if (g.status !== "FINISHED" || !ft || ft.home == null || ft.away == null) continue;
-    const hg = Number(ft.home), ag = Number(ft.away);
+    let hg = null, ag = null;
+    const hl = await hlResultOf(env, m);
+    if (hl && hl.found) {
+      if (hl.hg == null) continue; // Highlightly knows the match, still not finished
+      hg = hl.hg; ag = hl.ag;
+    } else {
+      const extId = await providerIdFor(env, m);
+      if (!extId) continue;
+      const r = await fdo(env, "/matches/" + extId);
+      if (r.error) { error = r.error; continue; } // keep going for the other matches
+      checked++;
+      const g = r.data || {};
+      const ft = g.score && g.score.fullTime;
+      if (g.status !== "FINISHED" || !ft || ft.home == null || ft.away == null) continue;
+      hg = Number(ft.home); ag = Number(ft.away);
+    }
     if (m.scored && m.hg === hg && m.ag === ag) continue;
     await env.DB.prepare("UPDATE z_matches SET hg=?, ag=? WHERE id=?").bind(hg, ag, m.id).run();
     await scoreMatch(env, m.round_tier, { ...m, hg, ag });
@@ -2470,9 +2943,42 @@ export default {
   // Cron Trigger: pulls finished results and scores the matches on its own.
   async scheduled(event, env, ctx) {
     await ensureSchema(env);
+    if (env.HIGHLIGHTLY_KEY) {
+      // Once a week, in the 30 hours before the Saturday slot, pull the whole week of the
+      // top leagues so the picker has real fixtures for the round.
+      try {
+        const next = nextRoundSlot(now());
+        if (next - now() < 30 * 3600) {
+          await syncWeekStep(env, new Date(next * 1000).toISOString().slice(0, 10), 12);
+        }
+      } catch (e) { console.error("week sync", e); }
+      // Refresh Highlightly fixtures (yesterday + today + tomorrow) every 6 hours for results.
+      try {
+        const lastSync = await env.DB.prepare("SELECT v FROM z_meta WHERE k='hl_sync'").first().catch(() => null);
+        const at = lastSync && lastSync.v ? Number(JSON.parse(lastSync.v).at) || 0 : 0;
+        if (now() - at > 6 * 3600) await syncFixtures(env, 3, 1);
+      } catch (e) { console.error("fixtures sync", e); }
+      // Live matches: while an open round has a match in play (or just kicked off and
+      // not finished), refresh today's fixtures once per cron run for state, minute and score.
+      try {
+        const t = now();
+        const live = await env.DB.prepare(
+          "SELECT COUNT(*) n FROM z_matches m JOIN z_rounds r ON r.id=m.round_id WHERE r.status='open' AND m.kickoff BETWEEN ? AND ? AND (m.hg IS NULL OR m.ag IS NULL)"
+        ).bind(t - 3 * 3600, t + 300).first();
+        if (live && Number(live.n) > 0) {
+          const last = await env.DB.prepare("SELECT v FROM z_meta WHERE k='live_sync'").first().catch(() => null);
+          if (!last || t - Number(last.v) >= 540) {
+            await syncLiveDay(env);
+            await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('live_sync',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(String(t)).run();
+          }
+        }
+      } catch (e) { console.error("live sync", e); }
+    }
     const run = autoResults(env, { force: true, limit: 10 }).catch((e) => console.error("auto results", e));
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(run);
     await run;
+    // open today's automatic round when the daily slot is due (and no round is open)
+    try { await autoOpenRounds(env); } catch (e) { console.error("auto round", e); }
     // after a lock the audience percentages are frozen, so the bot posts them once per round
     try {
       const open = (await env.DB.prepare("SELECT * FROM z_rounds WHERE status='open' ORDER BY id DESC LIMIT 6").all()).results || [];
@@ -2565,9 +3071,32 @@ export default {
         try { lineup = await diagnoseLineups(env, Number(url.searchParams.get("match")) || 0); }
         catch (e) { lineup = { error: "diag_failed" }; }
       }
+      // weekly fixtures for the next Saturday round; pick=1 also previews the auto pick
+      let week = null;
+      const wantWeek = url.searchParams.get("week") === "1", wantPick = url.searchParams.get("pick") === "1";
+      if ((wantWeek || wantPick) && env.HIGHLIGHTLY_KEY) {
+        try {
+          await ensureSchema(env);
+          const next = nextRoundSlot(now());
+          week = wantWeek ? await syncWeekStep(env, new Date(next * 1000).toISOString().slice(0, 10), 12) : { skipped: "preview" };
+          if (wantPick) {
+            const from = next + MATCH_LOCK_SECONDS, to = next + ROUND_WEEK;
+            const pick = await autoPickFixtures(env, from, to);
+            const pro = await autoPickPro(env, from, to, pick.list);
+            const freeIds = new Set(pick.list.map((m) => Number(m.ext_id)));
+            const overlap = pro.list.filter((m) => freeIds.has(Number(m.ext_id))).length;
+            week = {
+              ...week, slot: next, count: pick.list.length,
+              pick: pick.list.map((m) => ({ home: m.home, away: m.away, comp: m.comp, kickoff: m.kickoff })),
+              pro_count: pro.list.length, pro_overlap: overlap,
+              pro: pro.list.map((m) => ({ home: m.home, away: m.away, comp: m.comp, kickoff: m.kickoff })),
+            };
+          }
+        } catch (e) { week = { error: "week_failed", detail: String((e && e.message) || e) }; }
+      }
       return json({
         ok: true, auth: ids.length > 0, football: Boolean(env.FOOTBALL_DATA_ORG_TOKEN),
-        highlightly: Boolean(env.HIGHLIGHTLY_KEY), webhooks: Boolean(env.SVIX_API_KEY), agentmail: agentmailEnabled(env), fixtures, last_sync: lastSync, sync, lineup, bot_ids: ids,
+        highlightly: Boolean(env.HIGHLIGHTLY_KEY), webhooks: Boolean(env.SVIX_API_KEY), agentmail: agentmailEnabled(env), fixtures, last_sync: lastSync, sync, lineup, week, bot_ids: ids,
       });
     }
     try {
@@ -2591,7 +3120,7 @@ export default {
       }
       // Public: an installed app asks this without a session to know if it needs an update.
       if (url.pathname === "/api/app/version") return json(await appVersionInfo(env));
-      // Public: shows whether the bot has captured the channel id for auto-posting.
+      // Shows whether the bot has captured the channel id (used for round results).
       if (url.pathname === "/api/channel") {
         const id = await channelChatId(env);
         return json({ ok: true, id, source: env.TG_CHANNEL_ID ? "env" : (id ? "db" : "none"), username: await getMeta(env, "tg_channel_username", ""), title: await getMeta(env, "tg_channel_title", "") });
@@ -2713,6 +3242,9 @@ export default {
         }
         if (!post) return fail("method", 405);
         if (url.pathname === "/api/admin/round/delete") return adminDeleteRound(env, body);
+        if (url.pathname === "/api/admin/match/add") return adminAddMatch(env, body);
+        // Run the daily automatic round check now (the cron does the same every 10 minutes).
+        if (url.pathname === "/api/admin/auto-round") return post ? json(await autoOpenRounds(env)) : fail("method", 405);
         if (url.pathname === "/api/admin/round") return adminRound(env, body);
         if (url.pathname === "/api/admin/result") return adminResult(env, body, ctx);
         if (url.pathname === "/api/admin/settle") return adminSettle(env, body, ctx);
