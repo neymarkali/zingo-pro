@@ -63,7 +63,7 @@ public class OneSignalPushPlugin extends Plugin {
                     call.resolve(res);
                 });
             }));
-        } catch (Throwable t) {
+        } catch (Exception t) {
             call.reject("onesignal_unavailable", t);
         }
     }
