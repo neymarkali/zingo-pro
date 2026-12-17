@@ -14,6 +14,7 @@ public class MainActivity extends BridgeActivity {
             init.invoke(null, this);
         } catch (Throwable ignored) { }
         registerPlugin(FirebaseGuardPlugin.class);
+        registerPlugin(OneSignalPushPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }

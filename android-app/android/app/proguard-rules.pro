@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# OneSignal SDK
+-keep class com.onesignal.** { *; }
+
+# Capacitor plugins registered by class (reflection)
+-keep class com.zingopro.competition.OneSignalPushPlugin { *; }
+-keep class com.zingopro.competition.FirebaseGuardPlugin { *; }

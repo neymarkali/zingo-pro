@@ -61,9 +61,10 @@ jobs:
             "${{ steps.ver.outputs.code }}" "${{ steps.ver.outputs.name }}" > www/assets/build.js
           cat www/assets/build.js
 
-      # FCM needs google-services.json inside the APK. It is not in the repo: the
-      # workflow writes it from the GOOGLE_SERVICES_JSON secret (the file, base64).
-      - name: Firebase config (push while the app is closed)
+      # OneSignal/FCM need google-services.json inside the APK. It is not in the repo:
+      # the workflow writes it from the GOOGLE_SERVICES_JSON secret. The secret can be
+      # the raw JSON file text (starts with "{") or its base64 text — both work.
+      - name: Firebase config (push notifications)
         env:
           GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
@@ -72,9 +73,14 @@ jobs:
             exit 0
           fi
           mkdir -p android/app
-          printf '%s' "$GS" | base64 -d > android/app/google-services.json
+          if printf '%s' "$GS" | head -c 1 | grep -q '{'; then
+            printf '%s' "$GS" > android/app/google-services.json
+          else
+            printf '%s' "$GS" | base64 -d > android/app/google-services.json
+          fi
           echo "google-services.json written:"
           head -c 120 android/app/google-services.json; echo
+          grep -q 'com.zingopro.competition' android/app/google-services.json && echo "package name OK"
 
       - name: Sync Capacitor (android)
         run: npx cap sync android
