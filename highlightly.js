@@ -46,7 +46,8 @@ export async function hl(env, path, { params, cacheMin = 5 } = {}) {
   const qs = params ? "?" + new URLSearchParams(params).toString() : "";
   let cache = null;
   try { cache = caches.default; } catch (e) { /* no cache outside Workers */ }
-  let lastErr = "hl_network";
+  let lastErr = "hl_network", lastStatus = 0;
+  const tries = [];
   for (let i = 0; i < BASES.length; i++) {
     const idx = (baseIdx + i) % BASES.length;
     const base = BASES[idx];
@@ -63,6 +64,10 @@ export async function hl(env, path, { params, cacheMin = 5 } = {}) {
       lastErr = "hl_network";
       continue;
     }
+    lastStatus = r.status;
+    let hint = "";
+    try { hint = (await r.clone().text()).slice(0, 120); } catch (e) { /* ignore */ }
+    tries.push(base.url.split("//")[1].split(".")[0] + ":" + r.status + (r.status === 429 ? " " + hint : ""));
     if (r.status === 401 || r.status === 403) { lastErr = "hl_auth"; continue; }
     if (r.status === 429) { lastErr = "hl_rate_limited"; continue; }
     if (!r.ok) { lastErr = "hl_" + r.status; continue; }
@@ -74,7 +79,7 @@ export async function hl(env, path, { params, cacheMin = 5 } = {}) {
     baseIdx = idx;
     return { data: j, base: base.url };
   }
-  return { error: lastErr };
+  return { error: lastErr, http: lastStatus, tries };
 }
 
 const normPos = (p) => {
@@ -130,7 +135,7 @@ export async function syncFixtures(env, days = 2, back = 0) {
   for (let d = -back; d < days; d++) {
     const r = await hl(env, "/matches", { params: { date: ymd(d), timezone: "UTC", limit: 100 }, cacheMin: 10 });
     if (r.error) {
-      await note(env, { error: r.error, date: ymd(d), imported: 0, at: now() });
+      await note(env, { error: r.error, tries: r.tries || null, date: ymd(d), imported: 0, at: now() });
       return { error: r.error, imported: 0 };
     }
     for (const m of r.data.data || []) {

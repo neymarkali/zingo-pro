@@ -1,7 +1,7 @@
 // ZINGO API (rebuild). Cloudflare Worker + D1. Static design is served from ./public.
 // Tiers: free | pro | vip. Points follow the agreed rules (see POINTS / settle()).
 import { CHALLENGE_SCHEMA, handleChallenge } from "./challenges.js";
-import { syncFixtures, syncWeekStep, syncLiveDay, diagnoseLineups } from "./highlightly.js";
+import { hl, syncFixtures, syncWeekStep, syncLiveDay, diagnoseLineups } from "./highlightly.js";
 import { emitWebhook } from "./webhooks.js";
 import { agentmailEnabled, agentInbox, sendAgentMail, handleAgentmailWebhook } from "./agentmail.js";
 
@@ -185,6 +185,17 @@ const SCHEMA = [
     platform TEXT NOT NULL DEFAULT 'android',
     updated_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS z_push_tokens_tg ON z_push_tokens(tg)`,
+  `CREATE TABLE IF NOT EXISTS z_live_subs (
+    tg TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    events TEXT NOT NULL DEFAULT '["goal"]',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (tg, target_type, target_id))`,
+  `CREATE INDEX IF NOT EXISTS z_live_subs_target ON z_live_subs(target_type, target_id)`,
+  `CREATE TABLE IF NOT EXISTS z_live_events (
+    k TEXT PRIMARY KEY,
+    sent_at INTEGER NOT NULL)`,
   // phone -> account, verified by a code sent on Telegram (standalone app login)
   `CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)`,
   `CREATE TABLE IF NOT EXISTS z_contacts (
@@ -213,6 +224,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS z_badges (tg TEXT NOT NULL, badge TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tg, badge))`,
   `CREATE TABLE IF NOT EXISTS z_notif_prefs (tg TEXT PRIMARY KEY, prefs TEXT NOT NULL DEFAULT '{}')`,
   `CREATE TABLE IF NOT EXISTS z_notif_once (tg TEXT NOT NULL, k TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tg, k))`,
+  `CREATE TABLE IF NOT EXISTS z_polls (poll_id TEXT PRIMARY KEY, poll_key TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS z_poll_votes (poll_key TEXT NOT NULL, tg TEXT NOT NULL, opt INTEGER NOT NULL, poll_id TEXT, at INTEGER NOT NULL, PRIMARY KEY (poll_key, tg))`,
   ...CHALLENGE_SCHEMA,
 ];
 
@@ -707,7 +720,20 @@ async function me(env, user) {
   const contact = await env.DB.prepare("SELECT phone FROM z_contacts WHERE tg=?").bind(user.id).first();
   const badges = await badgesOf(env, user.id);
   const streak = await streakOf(env, user.id);
-  return json({ ok: true, badges, streak, contact: { phone: (contact && contact.phone) || null, telegram: /^[0-9]{3,20}$/.test(user.id) }, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, lframe: levelFrameFor(lvl.level, p.lframe).id, level_frames: LEVEL_FRAMES.filter((f) => f.from <= lvl.level).map((f) => f.id) }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
+  // PRO interest poll: the app gate stays locked until the player answers once
+  const pollRow = await env.DB.prepare("SELECT 1 x FROM z_poll_votes WHERE poll_key=? AND tg=? AND opt>=0").bind(PRO_POLL_KEY, user.id).first().catch(() => null);
+  const poll_voted = !!pollRow;
+  return json({ ok: true, badges, streak, poll_voted, contact: { phone: (contact && contact.phone) || null, telegram: /^[0-9]{3,20}$/.test(user.id) }, player: p && { name: p.name, emblem: p.emblem, frame: p.frame || titleFrame, lframe: levelFrameFor(lvl.level, p.lframe).id, level_frames: LEVEL_FRAMES.filter((f) => f.from <= lvl.level).map((f) => f.id) }, titles, access: acc, name_locked_days: days, frames: allFrames, level: levelOf(xp, !!acc.admin), achievements, legend, rank, paid_open: env.PAID_OPEN === "1", consent_ok, terms_version: TERMS_VERSION });
+}
+
+// One mandatory answer to the PRO interest poll (the app / Mini App calls this).
+async function savePollVote(env, user, body) {
+  const opt = Number(body && body.opt);
+  if (!Number.isInteger(opt) || opt < 0 || opt >= PRO_POLL_OPTIONS.length) return fail("bad_option");
+  await env.DB.prepare(
+    "INSERT INTO z_poll_votes (poll_key, tg, opt, poll_id, at) VALUES (?,?,?,?,?) ON CONFLICT(poll_key, tg) DO UPDATE SET opt=excluded.opt, poll_id=excluded.poll_id, at=excluded.at"
+  ).bind(PRO_POLL_KEY, user.id, opt, "app", now()).run();
+  return json({ ok: true, voted: true });
 }
 
 async function saveProfile(env, user, body) {
@@ -774,6 +800,36 @@ async function unregisterPush(env, user, body) {
   return json({ ok: true });
 }
 
+// ---------- live match/league notification subscriptions ----------
+const LIVE_EVENTS = ["goal", "card", "corner"];
+async function getLiveSubs(env, user) {
+  const rows = await env.DB.prepare("SELECT target_type,target_id,events FROM z_live_subs WHERE tg=?").bind(user.id).all().catch(() => null);
+  const out = [];
+  for (const r of (rows && rows.results) || []) {
+    let evs = [];
+    try { evs = JSON.parse(r.events || "[]"); } catch (e) { evs = ["goal"]; }
+    out.push({ type: r.target_type, id: r.target_id, events: evs });
+  }
+  return json({ ok: true, subs: out });
+}
+async function saveLiveSub(env, user, body) {
+  const type = String((body && body.type) || "").trim();
+  const id = String((body && body.id) || "").trim();
+  if (type !== "match" && type !== "league") return fail("bad_type");
+  if (!id) return fail("bad_id");
+  const evs = Array.isArray(body && body.events) ? body.events.filter((x) => LIVE_EVENTS.includes(x)) : ["goal"];
+  const events = evs.length ? evs : ["goal"];
+  await env.DB.prepare("INSERT INTO z_live_subs (tg,target_type,target_id,events,created_at) VALUES (?,?,?,?,?) ON CONFLICT(tg,target_type,target_id) DO UPDATE SET events=excluded.events").bind(user.id, type, id, JSON.stringify(events), now()).run();
+  return json({ ok: true, type, id, events });
+}
+async function deleteLiveSub(env, user, body) {
+  const type = String((body && body.type) || "").trim();
+  const id = String((body && body.id) || "").trim();
+  if (!type || !id) return fail("bad_params");
+  await env.DB.prepare("DELETE FROM z_live_subs WHERE tg=? AND target_type=? AND target_id=?").bind(user.id, type, id).run();
+  return json({ ok: true });
+}
+
 // ---------- telling the phone while the app is closed ----------
 // addNotif only writes a row that the app reads when it opens. These two channels send
 // the same line out: a Telegram message for a Telegram account, and an FCM push for the
@@ -818,7 +874,7 @@ async function fcmAccess(env) {
     return fcmAuth;
   } catch (e) { return null; }
 }
-async function fcmPush(env, tg, title, body, screen) {
+async function fcmPush(env, tg, title, body, screen, opts = {}) {
   if (!env.FCM_SA_JSON) return;
   const rows = await env.DB.prepare("SELECT token FROM z_push_tokens WHERE tg=?").bind(String(tg)).all().catch(() => null);
   const tokens = ((rows && rows.results) || []).map((x) => x.token).filter(Boolean).slice(0, 6);
@@ -826,12 +882,18 @@ async function fcmPush(env, tg, title, body, screen) {
   const auth = await fcmAccess(env);
   if (!auth || !auth.project) return;
   const url = "https://fcm.googleapis.com/v1/projects/" + auth.project + "/messages:send";
+  const notif = {
+    icon: opts.icon || "ic_stat_icon", color: "#E6BF4D", sound: opts.sound || "default",
+    visibility: "PUBLIC", notification_priority: "PRIORITY_MAX",
+    ...(opts.channel ? { channel_id: opts.channel } : {}),
+  };
+  const data = { screen, ...(opts.data || {}) };
   const dead = [];
   for (const token of tokens) {
     const r = await fetch(url, {
       method: "POST",
       headers: { authorization: "Bearer " + auth.token, "content-type": "application/json" },
-      body: JSON.stringify({ message: { token, notification: { title, body }, data: { screen }, android: { priority: "high", notification: { icon: "ic_stat_icon", color: "#E6BF4D", sound: "default" } } } }),
+      body: JSON.stringify({ message: { token, notification: { title, body }, data, android: { priority: "high", notification: notif } } }),
     }).catch(() => null);
     if (!r) continue;
     if (r.ok) continue;
@@ -852,6 +914,389 @@ async function pushOut(env, tg, kind, title, body) {
   // The bot can only message a chat that started it. A failed send is ignored.
   if (env.TG_PUSH !== "0" && /^\d{3,}$/.test(id)) jobs.push(tgSendTo(env, id, "🔔 " + title + "\n" + body).catch(() => {}));
   await Promise.all(jobs);
+}
+
+// ---------- live pitch: English Premier League via Highlightly (key stays a Worker secret) ----------
+// Upstream refreshes once a minute. We keep a 20s snapshot cache and never call the
+// provider more than once per 55s for the same match, so opening the screen is cheap.
+const EPL_LEAGUE_ID = 33973;
+const LIVE_CACHE_MS = 20000;
+const LIVE_UPSTREAM_MS = 90000;
+const liveSnap = new Map();   // matchId -> { t, data }
+const liveRaw = new Map();    // matchId -> { t, raw }
+let liveListCache = { t: 0, data: null };
+const TEAM_AR = {
+  "arsenal": "أرسنال", "aston villa": "أستون فيلا", "bournemouth": "بورنموث", "brentford": "برينتفورد",
+  "brighton": "برايتون", "brighton & hove albion": "برايتون", "burnley": "بيرنلي", "chelsea": "تشيلسي",
+  "crystal palace": "كريستال بالاس", "everton": "إيفرتون", "fulham": "فولهام", "leeds": "ليدز",
+  "leeds united": "ليدز", "liverpool": "ليفربول", "manchester city": "مانشستر سيتي", "man city": "مانشستر سيتي",
+  "manchester united": "مانشستر يونايتد", "man united": "مانشستر يونايتد", "newcastle": "نيوكاسل",
+  "newcastle united": "نيوكاسل", "nottingham forest": "نوتينغهام فورست", "sunderland": "ساندرلاند",
+  "tottenham": "توتنهام", "tottenham hotspur": "توتنهام", "west ham": "وست هام", "west ham united": "وست هام",
+  "wolves": "وولفرهامبتون", "wolverhampton": "وولفرهامبتون", "wolverhampton wanderers": "وولفرهامبتون",
+};
+const arTeam = (name) => {
+  const raw = String(name || "").trim();
+  if (!raw) return "فريق";
+  const key = raw.toLowerCase();
+  if (TEAM_AR[key]) return TEAM_AR[key];
+  for (const [en, ar] of Object.entries(TEAM_AR)) if (key.includes(en)) return ar;
+  return raw;
+};
+const parseMinute = (t) => {
+  const m = String(t == null ? "" : t).match(/(\d+)/);
+  return m ? Number(m[1]) : 0;
+};
+const liveState = (desc) => {
+  const d = String(desc || "").trim(), s = d.toLowerCase();
+  if (/half.?time/.test(s)) return { status: "ht", text: "نهاية الشوط الأول" };
+  if (/finished|full.?time|awarded/.test(s)) return { status: "ft", text: "انتهت المباراة" };
+  if (/not started|to be announced/.test(s)) return { status: "upcoming", text: "لم تبدأ" };
+  if (/postponed/.test(s)) return { status: "off", text: "مؤجلة" };
+  if (/cancelled|abandoned|suspended|interrupted/.test(s)) return { status: "off", text: "متوقفة" };
+  if (/first half/.test(s)) return { status: "live", text: "الشوط الأول" };
+  if (/second half/.test(s)) return { status: "live", text: "الشوط الثاني" };
+  if (/extra time/.test(s)) return { status: "live", text: "وقت إضافي" };
+  if (/penalt/.test(s)) return { status: "live", text: "ركلات جزاء" };
+  if (/break time/.test(s)) return { status: "live", text: "استراحة" };
+  if (/in progress|live/.test(s)) return { status: "live", text: "مباشر" };
+  return { status: d ? "live" : "upcoming", text: d || "لم تبدأ" };
+};
+const inferLive = (st, kickoff, nowSec) => {
+  const s = (st && st.status) || "upcoming";
+  if (s !== "upcoming") return st || { status: s, text: (st && st.text) || "" };
+  const k = Number(kickoff) || 0;
+  if (!k) return st || { status: "upcoming", text: "لم تبدأ" };
+  const diff = (Number(nowSec) || now()) - k;
+  if (diff >= 0 && diff < 115 * 60) return { status: "live", text: "مباشر" };
+  if (diff >= 115 * 60) return { status: "ft", text: "انتهت المباراة" };
+  return st || { status: "upcoming", text: "لم تبدأ" };
+};
+const scorePair = (state) => {
+  const raw = state && state.score && state.score.current;
+  const m = String(raw || "").match(/(\d+)\s*-\s*(\d+)/);
+  return m ? { hg: Number(m[1]), ag: Number(m[2]) } : { hg: null, ag: null };
+};
+const hashKey = (s) => {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+};
+function liveEvents(raw, home, away) {
+  const H = arTeam(home && home.name), A = arTeam(away && away.name);
+  const sideOf = (t) => {
+    if (t && t.id != null && home && home.id != null && Number(t.id) === Number(home.id)) return "home";
+    if (t && t.id != null && away && away.id != null && Number(t.id) === Number(away.id)) return "away";
+    const n = String((t && t.name) || "").toLowerCase();
+    if (n && n === String((home && home.name) || "").toLowerCase()) return "home";
+    return "away";
+  };
+  const out = [];
+  let ord = 0;
+  for (const ev of raw || []) {
+    const rawType = String(ev.type || "");
+    const lt = rawType.toLowerCase();
+    const minute = parseMinute(ev.time);
+    let side = sideOf(ev.team);
+    let type = "info", text = "";
+    const player = String(ev.player || "").trim();
+    const name = () => (side === "home" ? H : A);
+    if (lt === "goal" || lt === "penalty") {
+      type = "goal"; text = "هدف لـ " + name() + (player ? " — " + player : "");
+    } else if (lt === "own goal") {
+      side = side === "home" ? "away" : "home";
+      type = "goal"; text = "هدف عكسي لـ " + name() + (player ? " — " + player : "");
+    } else if (lt === "missed penalty") {
+      type = "shot"; text = "ركلة جزاء لـ " + name() + (player ? " — " + player : "") + " (مهدرة)";
+    } else if (lt === "yellow card") {
+      type = "card"; text = "بطاقة صفراء لـ " + name() + (player ? " — " + player : "");
+    } else if (lt === "red card") {
+      type = "card"; text = "بطاقة حمراء لـ " + name() + (player ? " — " + player : "");
+    } else if (lt === "corner") {
+      type = "corner"; text = "ركنية لـ " + name();
+    } else if (lt === "var goal confirmed") {
+      type = "var"; text = "فار: تأكيد الهدف";
+    } else if (lt.startsWith("var goal cancelled")) {
+      type = "var"; text = "فار: إلغاء الهدف";
+    } else if (lt === "var penalty") {
+      type = "var"; text = "فار: مراجعة ركلة جزاء";
+    } else if (lt === "var penalty cancelled") {
+      type = "var"; text = "فار: إلغاء ركلة جزاء";
+    } else if (lt === "substitution") {
+      type = "info"; text = "تبديل لـ " + name();
+    } else {
+      type = "info"; text = rawType || "حدث";
+    }
+    if (!type || ev.time == null) continue;
+    out.push({ id: "e" + hashKey([rawType, ev.time, ev.team && ev.team.id, ev.playerId || player, side].join("|")), minute, type, side, team: side === "home" ? H : A, player, text, _ord: ord++, _shot: false });
+  }
+  // provider shots become "shot" events so the ball moves to the goal
+  for (const [sd, tm] of [["home", home], ["away", away]]) {
+    for (const sh of ((tm && tm.shots) || []).slice(-12)) {
+      const tstr = String((sh && sh.time) || "").replace(/'/g, "");
+      const minute = parseMinute(tstr);
+      const player = String((sh && sh.playerName) || "").trim();
+      const name = arTeam(tm && tm.name);
+      out.push({ id: "s" + hashKey(["shot", tstr, tm && tm.id, player, sh && sh.outcome, sd].join("|")), minute, type: "shot", side: sd, team: name, player, text: "تسديدة لـ " + name + (player ? " — " + player : ""), _ord: ord++, _shot: true });
+    }
+  }
+  out.sort((a, b) => (a.minute - b.minute) || (a._ord - b._ord));
+  // a shot on the same minute as a goal is the goal itself: keep only the goal
+  const goals = out.filter((e) => e.type === "goal");
+  return out
+    .filter((e) => !(e._shot && goals.some((g) => g.side === e.side && Math.abs(g.minute - e.minute) <= 1)))
+    .map(({ _ord, _shot, ...e }) => e);
+}
+function liveSnapshot(raw) {
+  const state = raw.state || {};
+  const st = liveState(state.description);
+  const sc = scorePair(state);
+  const home = raw.homeTeam || {}, away = raw.awayTeam || {};
+  const events = liveEvents(raw.events || [], home, away);
+  const lastMin = events.length ? events[events.length - 1].minute : 0;
+  const clock = state.clock != null && Number.isFinite(Number(state.clock)) ? Number(state.clock) : lastMin;
+  return {
+    ok: true, match_id: Number(raw.id), league: (raw.league && raw.league.name) || "Premier League",
+    home: { name: arTeam(home.name), logo: home.logo || null, score: sc.hg != null ? sc.hg : 0 },
+    away: { name: arTeam(away.name), logo: away.logo || null, score: sc.ag != null ? sc.ag : 0 },
+    minute: clock, status: st.status, status_text: st.text, events, updated_at: now(),
+  };
+}
+async function liveUpstream(env, id) {
+  const c = liveRaw.get(id);
+  if (c && Date.now() - c.t < LIVE_UPSTREAM_MS) return c.raw;
+  const r = await hl(env, "/matches/" + encodeURIComponent(id), { cacheMin: 1 });
+  if (r.error) return { error: r.error };
+  const d = r.data && r.data.data;
+  const raw = Array.isArray(r.data) ? r.data[0] : (Array.isArray(d) ? d[0] : (d && d.id ? d : (r.data && r.data.id ? r.data : null)));
+  if (!raw || !raw.id) return { error: "bad_match" };
+  liveRaw.set(id, { t: Date.now(), raw });
+  return raw;
+}
+// Notify subscribers (match/league) and pick owners about new live events.
+async function liveEventAlerts(env, snap) {
+  const matchId = Number(snap.match_id);
+  const events = (snap.events || []).filter((e) => ["goal", "card", "corner"].includes(e.type));
+  if (!events.length) return;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_live_events (k TEXT PRIMARY KEY, sent_at INTEGER)").run().catch(() => {});
+  // recipients from match + league subscriptions
+  const subsRows = await env.DB.prepare(
+    "SELECT tg,events,target_type FROM z_live_subs WHERE (target_type='match' AND target_id=?) OR (target_type='league' AND target_id=?)"
+  ).bind(String(matchId), String(snap.league || "")).all().catch(() => null);
+  const subMap = new Map();
+  for (const r of (subsRows && subsRows.results) || []) {
+    let evs = [];
+    try { evs = JSON.parse(r.events || "[]"); } catch (e) { evs = ["goal"]; }
+    subMap.set(String(r.tg), evs);
+  }
+  // pick owners (goal notifications, backward compat)
+  const pickRows = await env.DB.prepare(
+    "SELECT DISTINCT p.tg FROM z_picks p JOIN z_matches m ON m.id=p.match_id WHERE m.ext_id=?"
+  ).bind(matchId).all().catch(() => null);
+  const pickTgs = ((pickRows && pickRows.results) || []).map((x) => String(x.tg)).filter(Boolean);
+  for (const ev of events) {
+    const key = ev.type + ":" + matchId + ":" + ev.id;
+    const res = await env.DB.prepare("INSERT OR IGNORE INTO z_live_events (k,sent_at) VALUES (?,?)").bind(key, now()).run().catch(() => null);
+    if (!res || Number(res.meta && res.meta.changes) === 0) continue;
+    const scoreLine = snap.home.name + " " + snap.home.score + " - " + snap.away.score + " " + snap.away.name;
+    const who = (ev.player ? ev.player + " • " : "") + (ev.team || "");
+    const minuteLine = ev.minute != null ? "الدقيقة " + ev.minute + "'" : "";
+    const detail = [who, minuteLine].filter(Boolean).join(" • ");
+    let title = "", body = detail, channel = "zingo_goal_v1", sound = "goal", icon = "ic_stat_goal";
+    if (ev.type === "goal") {
+      title = "⚽ هدف! " + scoreLine;
+      if (/عكسي/.test(ev.text || "")) body = "هدف عكسي • " + detail;
+      else if (/ركلة جزاء|penalty/i.test(ev.text || "")) body = "ركلة جزاء • " + detail;
+    } else if (ev.type === "card") {
+      const red = /حمراء|red/i.test(ev.text || "");
+      title = (red ? "🟥 بطاقة حمراء — " : "🟨 بطاقة صفراء — ") + scoreLine;
+      channel = "zingo_card_v1"; sound = "card"; icon = "ic_stat_card";
+    } else {
+      title = "🚩 ركنية — " + scoreLine;
+      channel = "zingo_corner_v1"; sound = "corner"; icon = "ic_stat_corner";
+    }
+    const opts = { channel, sound, icon, data: { event: ev.type, match_id: String(matchId) } };
+    const recipients = new Set();
+    for (const [tg, evs] of subMap) if (evs.includes(ev.type)) recipients.add(tg);
+    if (ev.type === "goal") for (const tg of pickTgs) recipients.add(tg);
+    for (const tg of recipients) await fcmPush(env, tg, title, body, "live", opts).catch(() => {});
+  }
+}
+async function liveMatch(env, id) {
+  const c = liveSnap.get(id);
+  if (c && Date.now() - c.t < LIVE_CACHE_MS) return { data: c.data };
+  const raw = await liveUpstream(env, id);
+  if (!raw || raw.error) {
+    // fallback to the cached DB row so the pitch never says "no connection"
+    try {
+      const r = await env.DB.prepare("SELECT id,league,home,away,home_logo,away_logo,kickoff,state,hg,ag,clock FROM z_cmatches WHERE id=?").bind(id).first();
+      if (r) {
+        const st = inferLive(liveState(r.state), r.kickoff, now());
+        const data = {
+          ok: true, match_id: Number(r.id), league: (r.league || ""),
+          home: { name: arTeam(r.home), logo: r.home_logo || null, score: r.hg != null ? Number(r.hg) : 0 },
+          away: { name: arTeam(r.away), logo: r.away_logo || null, score: r.ag != null ? Number(r.ag) : 0 },
+          minute: r.clock != null ? Number(r.clock) : (["live", "ht"].includes(st.status) ? Math.max(0, Math.floor((now() - Number(r.kickoff)) / 60)) : null),
+          status: st.status, status_text: st.text, events: [], updated_at: now(),
+        };
+        liveSnap.set(id, { t: Date.now(), data });
+        return { data };
+      }
+    } catch (e) { /* ignore */ }
+    return { error: (raw && raw.error) || "provider", http: (raw && raw.http) };
+  }
+  const data = liveSnapshot(raw);
+  liveSnap.set(id, { t: Date.now(), data });
+  if (data.status === "live" || data.status === "ht") await liveEventAlerts(env, data).catch(() => {});
+  return { data };
+}
+async function liveList(env) {
+  if (liveListCache.data && Date.now() - liveListCache.t < LIVE_CACHE_MS) return liveListCache.data;
+  const date = new Date().toISOString().slice(0, 10);
+  const r = await hl(env, "/matches", { params: { leagueId: EPL_LEAGUE_ID, date, timezone: "UTC", limit: 50 }, cacheMin: 1 });
+  if (r.error) {
+    // fallback: build from cached DB rows so the screen does not say "no connection"
+    try {
+      const dayStart = Math.floor(Date.parse(date + "T00:00:00Z") / 1000);
+      const rr = await env.DB.prepare("SELECT id,home,away,home_logo,away_logo,kickoff,state,hg,ag,clock FROM z_cmatches WHERE league_id=? AND kickoff BETWEEN ? AND ?")
+        .bind(EPL_LEAGUE_ID, dayStart, dayStart + 24 * 3600).all();
+      const matches = [];
+      for (const row of (rr && rr.results) || []) {
+        const st = inferLive(liveState(row.state), row.kickoff, now());
+        if (st.status !== "live" && st.status !== "ht") continue;
+        matches.push({
+          id: Number(row.id), home: arTeam(row.home), away: arTeam(row.away),
+          home_logo: row.home_logo || null, away_logo: row.away_logo || null,
+          score: { hg: row.hg != null ? Number(row.hg) : 0, ag: row.ag != null ? Number(row.ag) : 0 },
+          minute: row.clock != null ? Number(row.clock) : (["live", "ht"].includes(st.status) ? Math.max(0, Math.floor((now() - Number(row.kickoff)) / 60)) : null),
+          status: st.status, status_text: st.text,
+        });
+      }
+      const out = { ok: true, matches, updated_at: now() };
+      liveListCache = { t: Date.now(), data: out };
+      return out;
+    } catch (e) { return { error: r.error }; }
+  }
+  const matches = [];
+  for (const m of (r.data && r.data.data) || []) {
+    const st = inferLive(liveState(m.state && m.state.description), Math.floor(Date.parse(m.date) / 1000), now());
+    if (st.status !== "live" && st.status !== "ht") continue;
+    const sc = scorePair(m.state || {});
+    const minute = m.state && m.state.clock != null ? Number(m.state.clock) : 0;
+    matches.push({
+      id: Number(m.id), home: arTeam(m.homeTeam && m.homeTeam.name), away: arTeam(m.awayTeam && m.awayTeam.name),
+      home_logo: (m.homeTeam && m.homeTeam.logo) || null, away_logo: (m.awayTeam && m.awayTeam.logo) || null,
+      score: { hg: sc.hg != null ? sc.hg : 0, ag: sc.ag != null ? sc.ag : 0 }, minute, status: st.status, status_text: st.text,
+    });
+  }
+  const out = { ok: true, matches, updated_at: now() };
+  liveListCache = { t: Date.now(), data: out };
+  return out;
+}
+const TOP_TODAY_LEAGUE_IDS = [33973, 119924, 115669, 67162, 52695];
+const TOP_TODAY_LEAGUE_META = {
+  33973: { name: "Premier League", ar: "الدوري الإنكليزي" },
+  119924: { name: "La Liga", ar: "الدوري الإسباني" },
+  115669: { name: "Serie A", ar: "الدوري الإيطالي" },
+  67162: { name: "Bundesliga", ar: "الدوري الألماني" },
+  52695: { name: "Ligue 1", ar: "الدوري الفرنسي" },
+};
+async function liveToday(env) {
+  if (!env.HIGHLIGHTLY_KEY) return { error: "no_provider" };
+  // refresh today's fixtures/scores at most every 5 minutes to stay inside the free quota
+  try {
+    const last = await env.DB.prepare("SELECT v FROM z_meta WHERE k='live_today_sync'").first().catch(() => null);
+    const at = last && last.v ? Number(last.v) : 0;
+    if (!at || now() - at > 900) {
+      await syncLiveDay(env).catch(() => {});
+      await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('live_today_sync',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+        .bind(String(now())).run().catch(() => {});
+    }
+  } catch (e) { /* ignore */ }
+  const dayStart = Math.floor(Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z") / 1000);
+  const from = dayStart;
+  const to = dayStart + 24 * 3600;
+  const EU = new Set(["GB", "GB-ENG", "FR", "DE", "IT", "ES", "NL", "BE", "PT", "TR", "PL", "NO", "SE", "DK", "AT", "CH", "GR", "CZ", "HR", "RS", "UA", "RO", "HU", "BG", "SK", "SI", "BA", "AL", "MK", "ME", "XK", "IS", "FI", "IE", "LU", "MT", "CY", "LT", "LV", "EE", "MD", "BY", "RU", "GE", "AM", "AZ", "KZ", "SA"]);
+  const LEAGUE_AR = {
+    "Premier League": "الدوري الإنكليزي", "La Liga": "الدوري الإسباني", "Serie A": "الدوري الإيطالي",
+    "Bundesliga": "الدوري الألماني", "Ligue 1": "الدوري الفرنسي", "Eredivisie": "الدوري الهولندي",
+    "Primeira Liga": "الدوري البرتغالي", "Liga Portugal": "الدوري البرتغالي",
+    "UEFA Champions League": "دوري أبطال أوروبا", "UEFA Europa League": "الدوري الأوروبي",
+    "UEFA Europa Conference League": "دوري المؤتمرات", "UEFA Conference League": "دوري المؤتمرات",
+    "FA Cup": "كأس إنكلترا", "Copa del Rey": "كأس إسبانيا", "Coppa Italia": "كأس إيطاليا",
+    "League Cup": "كأس الرابطة", "Taça de Portugal": "كأس البرتغال", "Eliteserien": "الدوري النرويجي", "Ekstraklasa": "الدوري البولندي",
+    "DFB-Pokal": "كأس ألمانيا", "Coupe de France": "كأس فرنسا", "KNVB Beker": "كأس هولندا",
+  };
+  let rows = [];
+  try {
+    const r = await env.DB.prepare(
+      "SELECT id,league,league_id,country_code,country_name,home,away,home_logo,away_logo,kickoff,state,hg,ag,clock FROM z_cmatches WHERE kickoff BETWEEN ? AND ? ORDER BY kickoff"
+    ).bind(from, to).all();
+    rows = (r && r.results) || [];
+  } catch (e) { rows = []; }
+  const groups = new Map();
+  for (const r of rows) {
+    const cc = String(r.country_code || "").toUpperCase();
+    const league = String(r.league || "").trim();
+    const isEu = EU.has(cc);
+    const isUefa = /champions|europa|conference/i.test(league);
+    const isCup = /cup|copa|coupe|pokal|coppa|beker|trophy/i.test(league);
+    const blockedLeague = /(women|feminine|friendl|reserve|youth|\bu\d|second|division|international cup|league (one|two)|birinci|dəstə|super cup|asean|liga \d|\d\. ?lig)/i;
+    if (blockedLeague.test(league)) continue;
+    if (!isEu && cc !== "WORLD") continue;
+    if (cc === "WORLD" && !isUefa) continue;
+    const key = r.league_id != null ? String(r.league_id) : league;
+    if (!groups.has(key)) groups.set(key, { id: key, name: league, name_ar: LEAGUE_AR[league] || league, matches: [], first: Number(r.kickoff) });
+    const g = groups.get(key);
+    if (Number(r.kickoff) < g.first) g.first = Number(r.kickoff);
+    const st = inferLive(liveState(r.state), r.kickoff, now());
+    g.matches.push({
+      id: Number(r.id),
+      home: arTeam(r.home),
+      away: arTeam(r.away),
+      home_logo: r.home_logo || null,
+      away_logo: r.away_logo || null,
+      kickoff: Number(r.kickoff),
+      status: st.status,
+      status_text: st.text,
+      score: { hg: r.hg != null ? Number(r.hg) : null, ag: r.ag != null ? Number(r.ag) : null },
+      minute: r.clock != null ? Number(r.clock) : null,
+    });
+  }
+  const leagues = [...groups.values()].sort((a, b) => a.first - b.first);
+  return { ok: true, leagues, updated_at: now() };
+}
+// Existing cron calls this so predicted live matches still send goal alerts without the screen open.
+async function liveTick(env) {
+  if (!env.HIGHLIGHTLY_KEY) return;
+  const list = await liveList(env).catch(() => null);
+  if (list && !list.error) for (const m of list.matches || []) await liveMatch(env, m.id).catch(() => {});
+  const today = await liveToday(env).catch(() => null);
+  if (today && !today.error) for (const lg of (today.leagues || [])) for (const m of (lg.matches || [])) if (["live", "ht"].includes(m.status)) await liveMatch(env, m.id).catch(() => {});
+}
+function liveJson(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": status >= 400 ? "no-store" : "public, max-age=15", ...CORS_HEADERS },
+  });
+}
+async function handleLive(env, url) {
+  if (!env.HIGHLIGHTLY_KEY) return liveJson({ ok: false, error: "no_provider" }, 503);
+  if (url.pathname === "/live/list") {
+    const r = await liveList(env);
+    if (r.error) return liveJson({ ok: false, error: "provider_unavailable", reason: r.error }, 502);
+    return liveJson(r);
+  }
+  if (url.pathname === "/live/today") {
+    const r = await liveToday(env);
+    if (r.error) return liveJson({ ok: false, error: "provider_unavailable", reason: r.error }, 502);
+    return liveJson(r);
+  }
+  const m = url.pathname.match(/^\/live\/(\d+)$/);
+  if (!m) return liveJson({ ok: false, error: "bad_match" }, 400);
+  const r = await liveMatch(env, Number(m[1]));
+  if (r.error) return liveJson({ ok: false, error: "provider_unavailable", reason: r.error }, 502);
+  return liveJson(r.data);
 }
 
 // One clock for the whole round: it closes 30 minutes before the earliest kickoff.
@@ -933,7 +1378,7 @@ async function getRound(env, user, tier, roundId) {
     matches: await Promise.all(ms.map(async (m) => {
       const closed = settled || matchLocked(m);
       return {
-        id: m.id, home: m.home, away: m.away, home_crest: m.home_crest || null, away_crest: m.away_crest || null, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
+        id: m.id, live_id: m.ext_id ? Number(m.ext_id) : null, home: m.home, away: m.away, home_crest: m.home_crest || null, away_crest: m.away_crest || null, kickoff: m.kickoff, cor_line: m.cor_line, car_line: m.car_line,
         closes_at: Number(m.kickoff) - MATCH_LOCK_SECONDS, locked: settled || now() >= Number(m.kickoff) - MATCH_LOCK_SECONDS,
         double: !!dbl && Number(dbl.match_id) === Number(m.id),
         // the crowd is shown only after your own pick is saved, and frozen once the match closes
@@ -2730,6 +3175,50 @@ async function tgCall(env, method, payload) {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
   }).then((r) => r.json()).catch(() => null);
 }
+// PRO interest poll: question + options kept in one place.
+const PRO_POLL_KEY = "pro";
+const PRO_POLL_QUESTION = "مين رح يشارك بمسابقة PRO؟";
+const PRO_POLL_OPTIONS = ["✅ رح شارك", "❌ ما رح شارك", "🤔 مش متأكد"];
+// Sends a poll to one chat, trying every bot token until one can reach it.
+async function tgSendPollTo(env, chatId, pollKey, question, options) {
+  const payload = {
+    chat_id: chatId, question, options: options.map((t) => ({ text: t })),
+    is_anonymous: false, allows_multiple_answers: false,
+  };
+  for (const token of botTokens(env)) {
+    const r = await tgCallWith(env, token, "sendPoll", payload);
+    if (r && r.ok && r.result) {
+      const pid = r.result.poll_id;
+      if (pid) {
+        await env.DB.prepare("INSERT OR REPLACE INTO z_polls (poll_id, poll_key, created_at) VALUES (?,?,?)")
+          .bind(String(pid), pollKey, now()).run().catch(() => {});
+      }
+      return r.result;
+    }
+  }
+  return null;
+}
+async function sendProPoll(env) {
+  await env.DB.prepare("DELETE FROM z_poll_votes WHERE poll_key=?").bind(PRO_POLL_KEY).run().catch(() => {});
+  await env.DB.prepare("DELETE FROM z_polls WHERE poll_key=?").bind(PRO_POLL_KEY).run().catch(() => {});
+  const ids = new Set(await botRecipients(env));
+  let sent = 0;
+  for (const id of ids) {
+    const r = await tgSendPollTo(env, id, PRO_POLL_KEY, PRO_POLL_QUESTION, PRO_POLL_OPTIONS);
+    if (r) sent++;
+  }
+  const ch = await channelChatId(env);
+  let inChannel = false;
+  if (ch) inChannel = !!(await tgSendPollTo(env, ch, PRO_POLL_KEY, PRO_POLL_QUESTION, PRO_POLL_OPTIONS));
+  return { sent, inChannel };
+}
+async function proPollResults(env) {
+  const rows = (await env.DB.prepare("SELECT opt, COUNT(*) n FROM z_poll_votes WHERE poll_key=? GROUP BY opt").bind(PRO_POLL_KEY).all().catch(() => ({ results: [] }))).results || [];
+  const counts = [0, 0, 0];
+  for (const r of rows) { const i = Number(r.opt); if (i >= 0 && i < counts.length) counts[i] = Number(r.n) || 0; }
+  const total = counts.reduce((a, b) => a + b, 0);
+  return { counts, total };
+}
 // Per-chat menu button: hide the app button until the player accepts the terms.
 async function setMenuForChat(env, chatId, appUrl, accepted) {
   const menu = accepted
@@ -2857,6 +3346,21 @@ async function handleTelegram(request, env) {
           reply_markup: { inline_keyboard: [[{ text: "⬇️ تحميل APK", url: url }]] },
         });
       }
+    } else if (text.startsWith("/pollpro")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        const res = await sendProPoll(env);
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم إرسال التصويت إلى " + res.sent + " مستخدم" + (res.inChannel ? " + القناة." : ".") + "\nاعرض النتائج بـ /pollresults" });
+      }
+    } else if (text.startsWith("/pollresults")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        const r = await proPollResults(env);
+        const lines = PRO_POLL_OPTIONS.map((o, i) => o + ": " + r.counts[i]).join("\n");
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "🗳 " + PRO_POLL_QUESTION + "\n" + lines + "\nالمجموع: " + r.total });
+      }
     } else if (text.startsWith("/broadcastapk")) {
       if (!adminIds(env).has(fromId)) {
         await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
@@ -2936,6 +3440,20 @@ async function handleTelegram(request, env) {
       reply_markup: { inline_keyboard: [[{ text: "افتح ZINGO", web_app: { url: appUrl } }]] },
     });
   }
+  // non-anonymous poll answers: one vote per user per poll key (last answer wins)
+  if (upd.poll_answer && upd.poll_answer.poll_id) {
+    const pa = upd.poll_answer;
+    const tg = String((pa.user && pa.user.id) || "");
+    const pollId = String(pa.poll_id || "");
+    const opt = pa.option_ids && pa.option_ids.length ? Number(pa.option_ids[0]) : -1;
+    if (tg) {
+      const row = await env.DB.prepare("SELECT poll_key FROM z_polls WHERE poll_id=?").bind(pollId).first().catch(() => null);
+      const key = row && row.poll_key ? String(row.poll_key) : PRO_POLL_KEY;
+      await env.DB.prepare(
+        "INSERT INTO z_poll_votes (poll_key, tg, opt, poll_id, at) VALUES (?,?,?,?,?) ON CONFLICT(poll_key, tg) DO UPDATE SET opt=excluded.opt, poll_id=excluded.poll_id, at=excluded.at"
+      ).bind(key, tg, opt, pollId, now()).run().catch(() => {});
+    }
+  }
   return new Response("ok");
 }
 
@@ -2973,6 +3491,8 @@ export default {
           }
         }
       } catch (e) { console.error("live sync", e); }
+      // live pitch: refresh EPL live snapshots and send goal alerts for predicted matches
+      try { await liveTick(env); } catch (e) { console.error("live tick", e); }
     }
     const run = autoResults(env, { force: true, limit: 10 }).catch((e) => console.error("auto results", e));
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(run);
@@ -3027,9 +3547,11 @@ export default {
       return json(r.body, r.status);
     }
     // Preflight for the standalone app (session header + JSON body); the bot and the Mini App never send it.
-    if (request.method === "OPTIONS" && url.pathname.startsWith("/api/")) {
+    if (request.method === "OPTIONS" && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/live/"))) {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
+    // The live pitch: one small JSON per match, cached 15s, provider key never leaves the Worker.
+    if (url.pathname === "/live/list" || url.pathname === "/live/today" || /^\/live\/\d+$/.test(url.pathname)) return handleLive(env, url);
     // The live interface of the installed app. Every deploy of ./public/app reaches every
     // phone without a new APK, so only a real native change needs a download.
     if (url.pathname === "/app") return Response.redirect(url.origin + "/app/", 301);
@@ -3149,6 +3671,7 @@ export default {
         case "/api/forms": return formsForRound(env, user, q.get("tier") || "free");
         case "/api/apk": return json({ ok: true, url: await getApkUrl(env) });
         case "/api/me": return me(env, user);
+        case "/api/poll": return post ? savePollVote(env, user, body) : fail("method", 405);
         case "/api/profile": return post ? saveProfile(env, user, body) : fail("method", 405);
         case "/api/consent": return post ? acceptConsent(env, user, body) : fail("method", 405);
         case "/api/round": return getRound(env, user, q.get("tier") || "free", Number(q.get("id")) || 0);
@@ -3167,6 +3690,9 @@ export default {
         case "/api/player": return publicPlayer(env, q.get("key"));
         case "/api/push/register": return post ? registerPush(env, user, body) : fail("method", 405);
         case "/api/push/unregister": return post ? unregisterPush(env, user, body) : fail("method", 405);
+        case "/api/live/subs": return getLiveSubs(env, user);
+        case "/api/live/subscribe": return post ? saveLiveSub(env, user, body) : fail("method", 405);
+        case "/api/live/unsubscribe": return post ? deleteLiveSub(env, user, body) : fail("method", 405);
       }
       if (url.pathname.startsWith("/api/admin/")) {
         const pass = request.headers.get("X-Admin-Pass") || "";

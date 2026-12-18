@@ -184,6 +184,7 @@ export async function phoneLogin(phone, code) {
 
 export const api = {
   me: () => request("/api/me"),
+  poll: (opt) => request("/api/poll", { method: "POST", body: { opt } }),
   round: (tier, id) => request("/api/round?tier=" + encodeURIComponent(tier) + (id ? "&id=" + id : "")),
   predict: (body) => request("/api/predict", { method: "POST", body }),
   total: (roundId, guess) => request("/api/total", { method: "POST", body: { round_id: roundId, guess } }),
@@ -221,6 +222,12 @@ export const api = {
   forms: (tier) => request("/api/forms?tier=" + encodeURIComponent(tier)),
   profile: (body) => request("/api/profile", { method: "POST", body }),
   player: (key) => request("/api/player?key=" + encodeURIComponent(key)),
+  liveList: () => request("/live/list"),
+  liveMatch: (id) => request("/live/" + encodeURIComponent(id)),
+  todayMatches: () => request("/live/today"),
+  liveSubs: () => request("/api/live/subs"),
+  liveSubscribe: (type, id, events) => request("/api/live/subscribe", { method: "POST", body: { type, id, events } }),
+  liveUnsubscribe: (type, id) => request("/api/live/unsubscribe", { method: "POST", body: { type, id } }),
   pushRegister: (token, platform = "android") => request("/api/push/register", { method: "POST", body: { token, platform } }),
   pushUnregister: (token) => request("/api/push/unregister", { method: "POST", body: { token } }),
   admin: {

@@ -591,6 +591,7 @@ const owned=(f)=>!!f.earned;
 /* ---------- Shell ---------- */
 function render(){
   document.documentElement.dataset.tier=(S.tier==='menu'||S.tier==='onboard'||S.tier==='admin')?'free':S.tier;
+  if(S.pollVoted===false&&S.tier!=='onboard'){app.innerHTML=pollGateHTML();return}
   if(S.tier==='menu'){app.innerHTML=menuHTML();return}
   if(S.tier==='onboard'&&!S.consent){app.innerHTML=consentHTML();return}
   if(S.tier==='onboard'){app.innerHTML=onboardHTML();return}
@@ -606,6 +607,15 @@ function headerHTML(){
 function navHTML(){
   const t=(k,l)=>`<button data-a="tab" data-v="${k}" class="${S.tab===k?'on':''}">${ICON[k]}${l}</button>`;
   return `<div class="nav"><div>${t('play','المباريات')}${t('challenge','التحدي')}${t('rank','الترتيب')}${t('me','ملفي')}</div></div>`;
+}
+function pollGateHTML(){
+  const opts=['✅ رح شارك','❌ ما رح شارك','🤔 مش متأكد'];
+  return `<div class="screen" style="display:flex;align-items:center;justify-content:center;min-height:80vh"><div class="card stack" style="width:100%;text-align:center;gap:12px">
+   <div class="logo" style="font-size:28px">ZINGO</div>
+   <div class="h2" style="margin:0">مين رح يشارك بمسابقة PRO؟</div>
+   <p class="sm mute" style="margin:0">صوّت مرة واحدة بس، وبعدها بتفوت عالتطبيق.</p>
+   ${opts.map((o,i)=>`<button class="btn" data-a="pollvote" data-v="${i}" style="width:100%">${o}</button>`).join('')}
+  </div></div>`;
 }
 function menuHTML(){
   return `<div class="screen"><div class="lead"><div class="logo">ZINGO</div><p class="mute" style="margin:6px 0 0">اختر عالمك</p>${S.acc&&S.acc.admin?`<button class="btn ghost" data-a="adm" style="margin-top:10px">لوحة الإدارة</button>`:''}</div><div class="stack">
@@ -1278,7 +1288,8 @@ document.addEventListener('click',async e=>{
   hap('i');try{pressFX(e.clientX,e.clientY)}catch(err){}
   if(a.startsWith('ad')&&a!=='adm'){await adminEvent(a,b);return}
   if(a.startsWith('ch')&&window.CHAL){await CHAL.click(a,b);return}
-  if(a==='go'){if(!gate(v))return;S.tab='play';await enterWorld(v);scrollTo(0,0);crownMaybe(v)}
+  if(a==='pollvote'){b.disabled=true;const r=await API.call('/api/poll',{opt:+v});if(r&&r.ok){S.pollVoted=true;render()}else{b.disabled=false;toast('ما قدرنا نسجل صوتك، جرّب مرة ثانية')}}
+  else if(a==='go'){if(!gate(v))return;S.tab='play';await enterWorld(v);scrollTo(0,0);crownMaybe(v)}
   else if(a==='menu'){S.tier='menu';render()}
   else if(a==='adm'){S.tier='admin';AD.tab='new';render();scrollTo(0,0)}
   else if(a==='tab'){S.tab=v;if(v==='rank')await loadRank();if(v==='challenge'&&window.CHAL)await CHAL.enter();render();scrollTo(0,0);if(v==='rank')crownMaybe(S.tier)}
@@ -1300,7 +1311,7 @@ document.addEventListener('click',async e=>{
   else if(a==='ach'){achSheet(v);return}
   else if(a==='pview'){playerSheet(v);return}
   else if(a==='emb'){S.emb=+v;if(API.on&&S.tier!=='onboard')await apiProfile({emblem:+v});render()}
-  else if(a==='onb'){const n=($('#nm').value||'').trim();const r=await apiProfile({name:n,emblem:S.emb});if(r&&r.ok){S.tier='menu';render()}else $('#nmsg').textContent=errMsg(r&&r.error)}
+  else if(a==='onb'){const n=($('#nm').value||'').trim();const r=await apiProfile({name:n,emblem:S.emb});if(r&&r.ok){S.tier='menu';S.pollVoted=r.poll_voted!==false;render()}else $('#nmsg').textContent=errMsg(r&&r.error)}
   else if(a==='name'){nameSheet()}
   else if(a==='close'){$('#sh')&&$('#sh').remove()}
   else if(a==='nsave'){const v2=$('#nm').value.trim();if(API.on){const r=await apiProfile({name:v2});if(!r||!r.ok){$('#nmsg').textContent=errMsg(r&&r.error);$('#nmsg').style.color='var(--bad)';return}}else{S.name=v2;S.nameDays=0}$('#sh').remove();toast('تم تغيير الاسم · القادم بعد 30 يوماً');render()}
@@ -1381,7 +1392,8 @@ async function loadChamps(){
 async function boot(){
   await API.init();
   if(API.on){const r=await API.call('/api/me');if(!r.ok){app.innerHTML=`<div class="screen"><div class="card" style="text-align:center"><div class="h2">ZINGO</div><p class="mute">${errMsg(r.error)}</p><p class="sm mute" dir="ltr">${esc(r.reason||'')}</p></div></div>`;return}
-    if(!applyMe(r))S.tier='onboard';}
+    if(!applyMe(r))S.tier='onboard';
+    S.pollVoted=r.poll_voted!==false;}
   render();
 }
 

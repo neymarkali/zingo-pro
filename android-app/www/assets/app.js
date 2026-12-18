@@ -14,7 +14,7 @@ const esc = (s) => String(s == null ? "" : s);
 
 const S = {
   tier: "free",
-  tab: "matches",
+  tab: "competitions",
   rankView: "ranking",
   me: null,
   round: null,
@@ -31,6 +31,10 @@ const S = {
   liveMatchId: null,   // ext_id / match id currently being watched in the live tab
   livePrevScore: null, // last score seen, to trigger the goal animation
   totalGuess: "",
+  todayMatches: null,   // { leagues: [...] } from /live/today
+  liveSubs: [],          // [{type,id,events}] notification subscriptions
+  todayOpen: {},        // league id -> bool collapsed state
+  liveReturnTab: "matches",
 };
 
 /* ---------- emblems (24 club crests) ---------- */
@@ -187,11 +191,62 @@ Push && Push.addListener("registration", async (t) => {
   try { await api.pushRegister(token, "android"); } catch { /* best effort */ }
 });
 Push && Push.addListener("registrationError", (e) => console.warn("push reg error", e));
-Push && Push.addListener("pushNotificationReceived", (n) => {
+const LIVE_ALERT_CH = { goal: "zingo_goal_v1", card: "zingo_card_v1", corner: "zingo_corner_v1" };
+const LIVE_ALERT_ICON = { goal: "ic_stat_goal", card: "ic_stat_card", corner: "ic_stat_corner" };
+Push && Push.addListener("pushNotificationReceived", async (n) => {
   const title = (n && n.title) || "ZINGO";
   const body = (n && n.body) || "";
-  toast(title + " — " + body);
+  const data = (n && n.data) || {};
+  const ev = data.event || "";
+  // while the app is open, show a heads-up notification (same channel + sound as in background)
+  if (Local && LIVE_ALERT_CH[ev]) {
+    try {
+      await Local.requestPermissions();
+      await Local.schedule({
+        notifications: [{
+          id: notifId++,
+          title, body,
+          channelId: LIVE_ALERT_CH[ev],
+          smallIcon: LIVE_ALERT_ICON[ev],
+          iconColor: "#E6BF4D",
+          largeIcon: "res://ic_launcher",
+          extra: { screen: "live", match_id: data.match_id || null, event: ev },
+        }],
+      });
+      return;
+    } catch (e) { /* fall through to the in-app banner */ }
+  }
+  showLiveAlert(title, body, ev, data);
 });
+Local && Local.addListener("localNotificationActionPerformed", (a) => {
+  const extra = (a && a.notification && a.notification.extra) || {};
+  if (extra.screen === "live") {
+    if (extra.match_id) S.liveMatchId = Number(extra.match_id);
+    switchTab("live");
+  }
+});
+let liveAlertTimer = 0;
+function showLiveAlert(title, body, ev, data) {
+  const old = document.getElementById("live-alert-banner");
+  if (old) old.remove();
+  const icons = { goal: "⚽", card: "🟨", corner: "🚩" };
+  const b = el("div", "live-alert-banner " + (ev || "info"));
+  b.id = "live-alert-banner";
+  b.append(el("div", "la-icon", icons[ev] || "🔔"));
+  const tx = el("div", "la-text");
+  tx.append(el("div", "la-title", title), el("div", "la-body", body));
+  b.append(tx);
+  b.onclick = () => {
+    b.remove();
+    if (data && data.match_id) S.liveMatchId = Number(data.match_id);
+    switchTab("live");
+  };
+  document.body.append(b);
+  try { if (navigator.vibrate) navigator.vibrate(ev === "goal" ? [0, 180, 90, 180] : 90); } catch (e) {}
+  requestAnimationFrame(() => b.classList.add("show"));
+  clearTimeout(liveAlertTimer);
+  liveAlertTimer = setTimeout(() => { b.classList.remove("show"); setTimeout(() => b.remove(), 350); }, 5500);
+}
 Push && Push.addListener("pushNotificationActionPerformed", (a) => {
   const data = (a && a.notification && a.notification.data) || {};
   if (data.screen === "matches") switchTab("matches");
@@ -212,8 +267,18 @@ async function requestPushPermission() {
   try {
     if (OneSignalPush) { const r = await OneSignalPush.requestPermission(); return !!(r && r.granted); }
     if (Push) { const r = await Push.requestPermissions(); return !!(r && r.receive === "granted"); }
+    if (typeof Notification !== "undefined") {
+      const p = await Notification.requestPermission();
+      return p === "granted";
+    }
   } catch (e) { /* old app without the plugin */ }
   return false;
+}
+async function ensurePushPermission() {
+  if (await pushPermissionGranted()) { registerPushToken(); return true; }
+  const ok = await requestPushPermission();
+  if (ok) registerPushToken();
+  return ok;
 }
 /* Ask for notification permission only after the user finished onboarding and
    saw the app. The explanation screen says what the alerts are for; the system
@@ -345,7 +410,7 @@ function goBackOneStep() {
   const adm = document.querySelector(".adm");
   if (adm) { adm.remove(); return true; }
   // any other tab goes back to the main matches screen
-  if (S.tab !== "matches") { switchTab("matches"); return true; }
+  if (S.tab !== "competitions") { switchTab("competitions"); return true; }
   return false;
 }
 if (AppPlugin && AppPlugin.addListener) {
@@ -471,12 +536,12 @@ async function refresh(silent) {
   if (!tierOpen(S.tier)) { S.round = null; S.ranking = null; render(); return; }
   const tasks = [];
   tasks.push(load("round:" + S.tier, () => api.round(S.tier)).then((r) => { S.round = r.data; if (r.stale) S.stale = true; S.liveAt = Math.floor(Date.now() / 1000); }));
-  if (S.tab === "ranking" || S.tab === "matches") {
+  if (S.tab === "ranking" || S.tab === "competitions") {
     tasks.push(load("ranking:" + S.tier, () => api.ranking(S.tier)).then((r) => { S.ranking = r.data; }));
     tasks.push(loadClaims());
     tasks.push(api.forms(S.tier).then((d) => { S.forms = (d && d.forms) || {}; }).catch(() => {}));
   }
-  if (S.tab === "matches") tasks.push(api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {}));
+  if (S.tab === "competitions") tasks.push(api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {}));
   if (S.tab === "ranking") tasks.push(api.leagues().then((d) => { S.leagues = d.leagues || []; }).catch(() => {}));
   if (S.tab === "me") tasks.push(api.settings().then((d) => { S.settings = d; }).catch(() => {}));
   if (S.tab === "ranking" || S.tab === "champions") {
@@ -631,16 +696,18 @@ function showOnboard(me) {
 /* ---------- screens ---------- */
 function render() {
   syncAdminBtn();
-  if (S.tab !== "matches") stopLiveReload();
+  if (S.tab !== "competitions") stopLiveReload();
+  if (S.tab !== "live") stopLivePitch();
   const screen = $("#screen");
   // «حسابي»، «التحدي» و«المباشر» ما بيستنوا جولة: بيبينوا حتى قبل ما تنزل المباريات
-  const own = S.tab === "me" || S.tab === "challenge" || S.tab === "live";
+  const own = S.tab === "me" || S.tab === "challenge" || S.tab === "live" || S.tab === "matches";
   // keep the current screen until data arrives, so switching tabs never flashes empty
   if (!own && !S.round && !S.ranking && !S.champions) return;
   screen.replaceChildren();
   if (!S.round && !S.ranking && !S.champions && !own) return;
   if (S.stale) screen.append(el("p", "muted small", "بتشوف آخر نسخة محفوظة — في مشكلة بالاتصال."));
-  if (S.tab === "matches") { if (tierOpen(S.tier)) renderMatches(screen); else renderTierLock(screen); }
+  if (S.tab === "competitions") { if (tierOpen(S.tier)) renderMatches(screen); else renderTierLock(screen); }
+  if (S.tab === "matches") { renderTodayMatches(screen); }
   if (S.tab === "ranking") { if (tierOpen(S.tier)) renderRanking(screen); else renderTierLock(screen); }
   if (S.tab === "champions") renderChampions(screen);
   if (S.tab === "challenge") mountChallenge(screen, { toast });
@@ -648,97 +715,377 @@ function render() {
   if (S.tab === "me") renderMe(screen);
 }
 
-/* «المباشر»: simulation live — ملعب + سهم + انيميشن هدف + احداث + تحديث 30s */
-function renderLive(screen) {
-  const wrap = el("div", "lv-page");
+/* ---------- «المباشر»: الملعب الحي (بيانات حقيقية من /live/{id}) ---------- */
+let lpTimer = null, lpDrift = null, lpCtl = null;
+function stopLivePitch() {
+  if (lpTimer) { clearInterval(lpTimer); lpTimer = null; }
+  if (lpDrift) { clearInterval(lpDrift); lpDrift = null; }
+  if (lpCtl) { lpCtl.active = false; lpCtl = null; }
+}
+const LP_SVG = `
+    <svg class="lp-pitch" viewBox="-4 -4 113 76" role="img" aria-label="ملعب كرة قدم والكرة بمكانها الحالي">
+      <defs>
+        <pattern id="lpStripes" width="13.125" height="68" patternUnits="userSpaceOnUse">
+          <rect width="6.56" height="68" fill="rgba(255,255,255,0.035)"/>
+        </pattern>
+        <radialGradient id="lpLight" cx="50%" cy="0%" r="75%">
+          <stop offset="0" stop-color="#fff" stop-opacity=".16"/>
+          <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="lpVig" cx="50%" cy="50%" r="70%">
+          <stop offset=".6" stop-color="#000" stop-opacity="0"/>
+          <stop offset="1" stop-color="#000" stop-opacity=".35"/>
+        </radialGradient>
+        <filter id="lpShadow" x="-50%" y="-50%" width="200%" height="200%">
+          <feDropShadow dx=".3" dy=".5" stdDeviation=".4" flood-color="#000" flood-opacity=".5"/>
+        </filter>
+      </defs>
+      <rect x="-4" y="-4" width="113" height="76" fill="#1f5a3a"/>
+      <rect x="0" y="0" width="105" height="68" fill="url(#lpStripes)"/>
+      <g fill="none" stroke="rgba(238,242,250,0.8)" stroke-width="0.4">
+        <rect x="0" y="0" width="105" height="68"/>
+        <line x1="52.5" y1="0" x2="52.5" y2="68"/>
+        <circle cx="52.5" cy="34" r="9.15"/>
+        <circle cx="52.5" cy="34" r="0.4" fill="rgba(238,242,250,0.8)"/>
+        <rect x="0" y="13.84" width="16.5" height="40.32"/>
+        <rect x="88.5" y="13.84" width="16.5" height="40.32"/>
+        <rect x="0" y="24.84" width="5.5" height="18.32"/>
+        <rect x="99.5" y="24.84" width="5.5" height="18.32"/>
+        <path d="M 0 2.5 A 2.5 2.5 0 0 0 2.5 0"/>
+        <path d="M 102.5 0 A 2.5 2.5 0 0 0 105 2.5"/>
+        <path d="M 0 65.5 A 2.5 2.5 0 0 1 2.5 68"/>
+        <path d="M 102.5 68 A 2.5 2.5 0 0 1 105 65.5"/>
+      </g>
+      <rect x="-2.2" y="30.2" width="2.2" height="7.6" fill="rgba(255,255,255,0.1)" stroke="#eef2fa" stroke-width="0.4"/>
+      <rect x="105" y="30.2" width="2.2" height="7.6" fill="rgba(255,255,255,0.1)" stroke="#eef2fa" stroke-width="0.4"/>
+      <rect x="0" y="0" width="105" height="68" fill="url(#lpLight)"/>
+      <rect x="0" y="0" width="105" height="68" fill="url(#lpVig)"/>
+      <g id="lp-trail" stroke-linecap="round"></g>
+      <circle id="lp-ring" class="lp-ring" cx="52.5" cy="34" r="2.6" fill="none" stroke="#f6c750" stroke-width=".5"/>
+      <circle id="lp-ball" cx="52.5" cy="34" r="1.25" fill="#ffffff" filter="url(#lpShadow)"/>
+    </svg>`;
+const LP_CX = 52.5, LP_CY = 34, LP_TRAIL_MS = 900;
+let lpBannerTimers = new WeakMap();
+function lpBanner(c, text, kind, ms) {
+  const b = c.els.banner;
+  b.className = "lp-banner";
+  void b.offsetWidth;
+  b.textContent = text;
+  b.className = "lp-banner show " + (kind || "info");
+  clearTimeout(lpBannerTimers.get(b));
+  lpBannerTimers.set(b, setTimeout(() => b.classList.remove("show"), ms || 1500));
+}
+function lpSetBall(c, x, y) {
+  c.x = x; c.y = y;
+  c.els.ball.setAttribute("cx", x.toFixed(2));
+  c.els.ball.setAttribute("cy", y.toFixed(2));
+  c.els.ring.setAttribute("cx", x.toFixed(2));
+  c.els.ring.setAttribute("cy", y.toFixed(2));
+}
+function lpMoveTo(c, tx, ty, dur) {
+  return new Promise((res) => {
+    const sx = c.x, sy = c.y, t0 = performance.now();
+    const step = (tm) => {
+      if (!c.active) return res();
+      const k = Math.min(1, (tm - t0) / dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      lpSetBall(c, sx + (tx - sx) * e, sy + (ty - sy) * e);
+      if (k < 1) requestAnimationFrame(step); else res();
+    };
+    requestAnimationFrame(step);
+  });
+}
+function lpPulse(c) {
+  const r = c.els.ring;
+  r.classList.remove("pulse");
+  void r.getBoundingClientRect();
+  r.classList.add("pulse");
+}
+function lpPaintScore(c, pop) {
+  c.els.scoreEl.textContent = c.hg + " - " + c.ag;
+  if (pop) {
+    c.els.scoreEl.classList.remove("pop");
+    void c.els.scoreEl.offsetWidth;
+    c.els.scoreEl.classList.add("pop");
+  }
+  const lead = c.hg > c.ag ? c.homeName + " متقدم" : (c.ag > c.hg ? c.awayName + " متقدم" : "مباراة متعادلة");
+  c.els.statusEl.textContent = lead;
+}
+function lpAddEventRow(c, ev) {
+  const empty = c.els.eventsEl.querySelector(".lp-empty");
+  if (empty) empty.remove();
+  const row = el("div", "lp-ev " + (ev.type || "info"));
+  const tm = el("time", null, (ev.minute != null ? ev.minute : 0) + "'");
+  const tx = el("span", null, ev.text || "");
+  row.append(tm, tx);
+  c.els.eventsEl.prepend(row);
+}
+function lpResetBall(c) { c.trail = []; lpSetBall(c, LP_CX, LP_CY); }
+async function lpIdleDrift(c) {
+  if (!c.active || c.busy) return;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  await lpMoveTo(c, rnd(43, 62), rnd(24, 44), rnd(1700, 2300));
+}
+async function lpPlayEvent(c, ev) {
+  c.busy = true;
+  const isHome = ev.side === "home";
+  const teamName = isHome ? c.homeName : c.awayName;
+  const goalX = isHome ? 103 : 2;
+  const goalY = 28 + Math.random() * 12;
+  if (ev.type === "danger") {
+    lpBanner(c, "هجوم خطير", "danger", 1300);
+    await lpMoveTo(c, isHome ? 88 + Math.random() * 9 : 8 + Math.random() * 9, 22 + Math.random() * 24, 1300);
+  } else if (ev.type === "shot") {
+    lpBanner(c, "تسديدة!", "gold", 1000);
+    await lpMoveTo(c, goalX, goalY, 900);
+    lpPulse(c);
+    await new Promise((r) => setTimeout(r, 700));
+    lpResetBall(c);
+  } else if (ev.type === "var") {
+    lpBanner(c, "فار: مراجعة الهدف", "var", 2200);
+    await lpMoveTo(c, goalX, goalY, 1000);
+    lpPulse(c);
+    await new Promise((r) => setTimeout(r, 1500));
+  } else if (ev.type === "goal") {
+    await lpMoveTo(c, goalX, goalY, 900);
+    lpPulse(c);
+    c.els.pitchWrap.classList.remove("flash");
+    void c.els.pitchWrap.offsetWidth;
+    c.els.pitchWrap.classList.add("flash");
+    if (isHome) c.hg++; else c.ag++;
+    lpPaintScore(c, true);
+    lpBanner(c, "هدف لـ " + teamName + "!", "gold", 2200);
+    await new Promise((r) => setTimeout(r, 1700));
+    lpResetBall(c);
+  } else if (ev.type === "card") {
+    lpBanner(c, ev.text || "بطاقة", "card", 1400);
+    await new Promise((r) => setTimeout(r, 1000));
+  } else {
+    lpBanner(c, ev.text || "تحديث المباراة", "info", 1600);
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  c.busy = false;
+}
+async function lpPump(c) {
+  if (c.playing) return;
+  c.playing = true;
+  while (c.queue.length && c.active) await lpPlayEvent(c, c.queue.shift());
+  c.playing = false;
+  if (!c.active) return;
+  // the snapshot score is the truth once every goal animation has finished
+  const changed = c.hg !== c.target.hg || c.ag !== c.target.ag;
+  c.hg = c.target.hg; c.ag = c.target.ag;
+  lpPaintScore(c, changed);
+}
+function lpUpdatePickRow(c) {
+  const row = c.els.pickRow;
+  if (!row) return;
   const ms = (S.round && S.round.matches) || [];
-  const m = (S.liveMatchId != null) ? ms.find((x) => Number(x.id) === Number(S.liveMatchId)) : null;
-  if (!m) {
-    // no match selected: show a picker of live matches
-    wrap.append(el("div", "lv-title", "المباشر"));
-    wrap.append(el("p", "lv-sub", "اختر مباراة من القائمة لمشاهدتها."));
-    const liveMs = ms.filter((x) => ["live", "ht"].includes(liveKind(x)));
-    if (!liveMs.length) {
-      wrap.append(el("div", "lv-soon", "ما في مباريات مباشرة هلق."));
-    } else {
-      const list = el("div", "lv-list");
-      for (const x of liveMs) {
-        const row = el("button", "lv-pick");
-        row.append(el("span", null, x.home + " vs " + x.away));
-        const lv = x.live || {};
-        if (lv.hg != null && lv.ag != null) row.append(el("span", "lv-score", lv.hg + " - " + lv.ag));
-        row.onclick = () => { S.liveMatchId = x.id; render(); };
-        list.append(row);
-      }
-      wrap.append(list);
+  const m = ms.find((x) => Number(x.live_id) === Number(c.matchId));
+  const p = m && m.pick;
+  if (!p || !p.wdl) { row.hidden = true; return; }
+  const txt = p.wdl === "1" ? ("فوز " + c.homeName) : (p.wdl === "2" ? ("فوز " + c.awayName) : "تعادل");
+  c.els.pickTxt.textContent = txt;
+  c.els.pickState.textContent = c.hg > c.ag ? (p.wdl === "1" ? "توقعك على الطريق" : "توقعك بخطر")
+    : (c.ag > c.hg ? (p.wdl === "2" ? "توقعك على الطريق" : "توقعك بخطر") : (p.wdl === "X" ? "توقعك على الطريق" : "لسا مفتوح"));
+  row.hidden = false;
+}
+function lpSetOffline(c, on) {
+  c.offline = on;
+  c.els.content.hidden = on;
+  if (on) {
+    c.els.liveTag.textContent = "غير متصل";
+    c.els.liveTag.className = "lp-live-tag off";
+    c.els.banner.classList.remove("show");
+    if (!c.els.offlineEl) {
+      const box = el("div", "lp-offline");
+      box.append(el("div", "lp-off-ic", "📡"));
+      box.append(el("h3", null, "ما في اتصال، حاول مرة ثانية"));
+      box.append(el("p", null, "ما منعرض بيانات قديمة كأنها حية. اتأكد من الإنترنت وجرّب من جديد."));
+      const retry = el("button", "lp-retry", "حاول مرة ثانية");
+      retry.type = "button";
+      retry.onclick = () => { if (c.active) { lpSetOffline(c, false); lpPoll(c); } };
+      box.append(retry);
+      c.els.offlineEl = box;
+      c.els.wrap.append(box);
     }
-    screen.append(wrap);
-    return;
+    c.els.offlineEl.hidden = false;
+  } else if (c.els.offlineEl) {
+    c.els.offlineEl.hidden = true;
   }
-  const kind = liveKind(m);
-  const lv = m.live || {};
-  const score = (lv.hg != null && lv.ag != null) ? { hg: Number(lv.hg), ag: Number(lv.ag) }
-    : (m.result ? { hg: m.result.hg, ag: m.result.ag } : null);
-  // top bar
-  const top = el("div", "lv-top");
-  top.append(el("span", "lv-live-tag", "مباشر"));
-  const sb = el("div", "lv-scoreboard");
-  sb.append(el("span", "lv-team", m.home));
-  sb.append(el("span", "lv-score", (score ? score.hg + " - " + score.ag : "vs")));
-  sb.append(el("span", "lv-team", m.away));
-  top.append(sb);
-  const min = (kind === "live") ? (lv.clock != null ? Number(lv.clock) : Math.max(1, Math.floor((Math.floor(Date.now()/1000) - Number(m.kickoff)) / 60))) : (kind === "ht" ? "HT" : "FT");
-  top.append(el("span", "lv-min", min + (typeof min === "number" ? "'" : "")));
-  top.append(el("span", "lv-update", "تحديث تلقائي: 30 ثانية"));
+}
+function lpApply(c, d) {
+  if (!c.active || !d) return;
+  c.homeName = d.home.name; c.awayName = d.away.name;
+  c.els.homeName.textContent = d.home.name;
+  c.els.awayName.textContent = d.away.name;
+  c.target = { hg: Number(d.home.score) || 0, ag: Number(d.away.score) || 0 };
+  const st = d.status;
+  c.els.liveTag.textContent = st === "live" ? "● مباشر" : st === "ht" ? "● بين الشوطين" : st === "ft" ? "انتهت" : "لم تبدأ";
+  c.els.liveTag.className = "lp-live-tag " + (st === "live" ? "on" : st === "ht" ? "ht" : "off");
+  c.els.minuteEl.textContent = st === "ht" ? "بين الشوطين" : st === "ft" ? "انتهت المباراة" : st === "upcoming" ? "لم تبدأ" : "الدقيقة " + (Number(d.minute) || 0) + "'";
+  if (st !== "live" && st !== "ht") {
+    c.els.statusEl.textContent = st === "ft" ? "النتيجة النهائية" : (d.status_text || "");
+  }
+  if (c.first) { c.first = false; c.hg = c.target.hg; c.ag = c.target.ag; lpPaintScore(c, false); }
+  lpUpdatePickRow(c);
+  for (const ev of d.events || []) {
+    if (!ev || !ev.id || c.seen.has(ev.id)) continue;
+    c.seen.add(ev.id);
+    lpAddEventRow(c, ev);
+    c.queue.push(ev);
+  }
+  lpPump(c);
+}
+async function lpPoll(c) {
+  if (!c.active) return;
+  const seq = ++c.seq;
+  try {
+    const d = await api.liveMatch(c.matchId);
+    if (!c.active || seq !== c.seq) return;
+    lpSetOffline(c, false);
+    lpApply(c, d);
+  } catch (e) {
+    if (!c.active || seq !== c.seq) return;
+    lpSetOffline(c, true);
+  }
+}
+function lpTrailFrame(now) {
+  const c = lpCtl;
+  if (c && c.active && c.els && c.els.trailG) {
+    const last = c.trail[c.trail.length - 1];
+    if (!last || Math.hypot(last.x - c.x, last.y - c.y) > 0.15) c.trail.push({ x: c.x, y: c.y, t: now });
+    c.trail = c.trail.filter((p) => now - p.t < LP_TRAIL_MS);
+    let html = "";
+    for (let i = 1; i < c.trail.length; i++) {
+      const a = c.trail[i - 1], b = c.trail[i];
+      const alpha = Math.max(0, 1 - (now - b.t) / LP_TRAIL_MS);
+      html += `<line x1="${a.x.toFixed(2)}" y1="${a.y.toFixed(2)}" x2="${b.x.toFixed(2)}" y2="${b.y.toFixed(2)}" stroke="#fff3c4" stroke-width="${(0.3 + alpha * 0.9).toFixed(2)}" opacity="${(alpha * 0.85).toFixed(3)}"/>`;
+    }
+    c.els.trailG.innerHTML = html;
+  }
+  requestAnimationFrame(lpTrailFrame);
+}
+requestAnimationFrame(lpTrailFrame);
+
+function renderLiveList(wrap) {
+  const top = el("div", "lp-top");
+  top.append(el("span", "lp-head-title", "المباشر"), el("span", "lp-live-tag on", "● مباشر"));
   wrap.append(top);
-  // stats row (corners + cards) from result if available
-  const stats = el("div", "lv-stats");
-  const corners = m.result ? (m.result.corners != null ? m.result.corners : "—") : "—";
-  const cards = m.result ? (m.result.cards != null ? m.result.cards : "—") : "—";
-  stats.append(el("span", null, "🚩 ركنيات: " + corners));
-  stats.append(el("span", null, "🟨 بطاقات: " + cards));
-  wrap.append(stats);
-  // pitch
-  const pitchWrap = el("div", "lv-pitch-wrap");
-  const pitch = el("div", "lv-pitch");
-  pitch.append(el("div", "pitch-line center-line"));
-  pitch.append(el("div", "pitch-line center-circle"));
-  pitch.append(el("div", "pitch-line penalty-left"));
-  pitch.append(el("div", "pitch-line penalty-right"));
-  pitch.append(el("div", "pitch-line goal-left"));
-  pitch.append(el("div", "pitch-line goal-right"));
-  pitchWrap.append(pitch);
-  // ball icon
-  const ball = el("span", "lv-ball", "⚽");
-  pitch.append(ball);
-  // goal animation (if score changed)
-  const prev = S.livePrevScore;
-  const cur = score ? (score.hg + "-" + score.ag) : null;
-  if (prev && cur && prev !== cur) {
-    const goal = el("div", "lv-goal-anim", "GOAL! ⚽");
-    const teamName = (score.hg > Number(prev.split("-")[0]) ? m.home : m.away);
-    goal.append(el("div", "lv-goal-team", teamName));
-    pitchWrap.append(goal);
-    setTimeout(() => { try { goal.remove(); } catch (e) {} }, 3000);
+  wrap.append(el("p", "lp-sub", "مباريات الدوري الإنكليزي المباشرة هلق — اضغط على مباراة لتشوف الملعب."));
+  const listBox = el("div", "lp-list");
+  wrap.append(listBox);
+  async function load(quiet) {
+    if (!quiet) listBox.replaceChildren(el("p", "lp-empty", "عم ندوّر على مباريات مباشرة..."));
+    try {
+      const d = await api.liveList();
+      const ms = d.matches || [];
+      listBox.replaceChildren();
+      if (!ms.length) {
+        const box = el("div", "lp-empty-box");
+        box.append(el("div", "lp-off-ic", "⚽"), el("p", null, "ما في مباريات مباشرة هلق بالدوري الإنكليزي."));
+        const retry = el("button", "lp-retry", "حدّث");
+        retry.type = "button";
+        retry.onclick = () => load(false);
+        box.append(retry);
+        listBox.append(box);
+        return;
+      }
+      for (const m of ms) {
+        const row = el("button", "lp-pick");
+        row.type = "button";
+        const sc = el("span", "lp-pick-score", m.score.hg + " - " + m.score.ag);
+        const tx = el("span", "lp-pick-tx");
+        tx.append(el("strong", null, m.home + " × " + m.away));
+        tx.append(el("small", null, m.status === "ht" ? "بين الشوطين" : "الدقيقة " + (Number(m.minute) || 0) + "'"));
+        row.append(sc, tx);
+        row.onclick = () => { stopLivePitch(); S.liveMatchId = m.id; render(); };
+        listBox.append(row);
+      }
+    } catch (e) {
+      if (quiet) return;
+      listBox.replaceChildren();
+      const box = el("div", "lp-offline");
+      box.append(el("div", "lp-off-ic", "📡"));
+      box.append(el("h3", null, "ما في اتصال، حاول مرة ثانية"));
+      box.append(el("p", null, "ما قدرنا نجيب المباريات الحية هلق."));
+      const retry = el("button", "lp-retry", "حاول مرة ثانية");
+      retry.type = "button";
+      retry.onclick = () => load(false);
+      box.append(retry);
+      listBox.append(box);
+    }
   }
-  S.livePrevScore = cur;
-  wrap.append(pitchWrap);
-  // event ticker
-  const ticker = el("div", "lv-ticker");
-  const events = [];
-  if (kind === "live") events.push("⚽ " + min + "' — " + (score ? score.hg + " - " + score.ag : ""));
-  if (kind === "ht") events.push("⏱ HT — " + (score ? score.hg + " - " + score.ag : ""));
-  if (kind === "ft") events.push("🏁 FT — " + (m.result ? m.result.hg + " - " + m.result.ag : ""));
-  for (const e of events) ticker.append(el("span", "lv-event", e));
-  wrap.append(ticker);
-  // back button
-  const back = el("button", "btn", "‹ رجوع");
-  back.onclick = () => { S.liveMatchId = null; S.livePrevScore = null; switchTab("matches"); };
-  wrap.append(back);
+  lpTimer = setInterval(() => { if (!document.hidden && S.tab === "live" && S.liveMatchId == null) load(false); }, 20000);
+  load(false);
+}
+
+function startLivePitchScreen(wrap, matchId) {
+  const top = el("div", "lp-top");
+  const back = el("button", "lp-back", "‹ رجوع");
+  back.type = "button";
+  back.onclick = () => { stopLivePitch(); S.liveMatchId = null; switchTab(S.liveReturnTab || "matches"); };
+  const liveTag = el("span", "lp-live-tag on", "● مباشر");
+  top.append(back, el("span", "lp-head-title", "المباراة الحية"), liveTag);
+  wrap.append(top);
+
+  const content = el("div", "lp-content");
+
+  const sb = el("section", "lp-scoreboard");
+  const homeName = el("div", "lp-team home", "…"), awayName = el("div", "lp-team away", "…");
+  const scoreEl = el("div", "lp-score", "0 - 0");
+  const meta = el("div", "lp-meta");
+  const minuteEl = el("span", null, "—"), statusEl = el("span", "lp-status", "");
+  meta.append(minuteEl, statusEl);
+  sb.append(homeName, scoreEl, awayName, meta);
+
+  const pitchWrap = el("div", "lp-pitch-wrap");
+  pitchWrap.innerHTML = LP_SVG;
+  const banner = el("div", "lp-banner", "");
+  pitchWrap.append(banner);
+
+  const pickRow = el("div", "lp-pickrow");
+  pickRow.hidden = true;
+  const pickMine = el("span", "lp-pick-mine");
+  pickMine.append(el("span", "lp-pick-label", "توقعك"), el("strong", "lp-pick-txt", ""));
+  const pickState = el("span", "lp-pick-state", "");
+  pickRow.append(pickMine, pickState);
+
+  const eventsEl = el("section", "lp-events");
+  eventsEl.append(el("p", "lp-empty", "الأحداث بتنعرض هون بالترتيب الزمني."));
+  content.append(sb, pitchWrap, pickRow, eventsEl);
+
+  const c = {
+    active: true, matchId: Number(matchId), seq: 0, first: true, hg: 0, ag: 0, target: { hg: 0, ag: 0 },
+    homeName: "", awayName: "", x: LP_CX, y: LP_CY, trail: [], busy: false, queue: [], playing: false, seen: new Set(), offline: false,
+    els: {
+      wrap, content, homeName, awayName, scoreEl, minuteEl, statusEl, banner, pitchWrap, eventsEl, liveTag, pickRow,
+      pickTxt: pickMine.querySelector(".lp-pick-txt"), pickState,
+      ball: pitchWrap.querySelector("#lp-ball"), ring: pitchWrap.querySelector("#lp-ring"), trailG: pitchWrap.querySelector("#lp-trail"),
+      offlineEl: null,
+    },
+  };
+  wrap.append(content);
+  lpCtl = c;
+  lpResetBall(c);
+
+  lpTimer = setInterval(() => { if (!document.hidden && S.tab === "live" && c.active) lpPoll(c); }, 5000);
+  lpDrift = setInterval(() => {
+    if (c.active && !c.busy && !c.playing && !c.queue.length && !c.offline && c.els.content && !c.els.content.hidden) lpIdleDrift(c);
+  }, 2600);
+  lpPoll(c);
+}
+
+function renderLive(screen) {
+  stopLivePitch();
+  const wrap = el("div", "lp-page");
   screen.append(wrap);
+  if (S.liveMatchId == null) { renderLiveList(wrap); return; }
+  startLivePitchScreen(wrap, S.liveMatchId);
 }
 
 const fmtTime = (ts) => new Date(ts * 1000).toLocaleString("ar", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+const fmtKickoff = (ts) => new Date(ts * 1000).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit" });
 
 function renderTierLock(screen) {
   const label = tierName(S.tier);
@@ -906,7 +1253,145 @@ function renderMatches(screen) {
   screen.append(total);
   // refresh once a minute while any match is live or at half time
   if (ms.some((m) => ["live", "ht"].includes(liveKind(m)))) {
-    liveReload = setInterval(() => { if (!document.hidden && (S.tab === "matches" || S.tab === "live")) refresh(true); }, 30000);
+    liveReload = setInterval(() => { if (!document.hidden && (S.tab === "competitions" || S.tab === "live")) refresh(true); }, 30000);
+  }
+}
+
+async function loadTodayMatches() {
+  if (!S.todayMatches) S.todayMatches = { leagues: [], loading: true };
+  try {
+    const d = await api.todayMatches();
+    S.todayMatches = (d && Array.isArray(d.leagues)) ? { leagues: d.leagues, updated_at: d.updated_at || null, loading: false } : { leagues: [], loading: false };
+  } catch (e) {
+    S.todayMatches = S.todayMatches || { leagues: [], loading: false };
+    S.todayMatches.loading = false;
+  }
+  render();
+}
+
+async function loadLiveSubs() {
+  try {
+    const d = await api.liveSubs();
+    S.liveSubs = (d && Array.isArray(d.subs)) ? d.subs : [];
+  } catch (e) { S.liveSubs = S.liveSubs || []; }
+  render();
+}
+function isSubscribed(type, id) {
+  return (S.liveSubs || []).some((s) => s.type === type && String(s.id) === String(id));
+}
+function subEvents(type, id) {
+  const s = (S.liveSubs || []).find((x) => x.type === type && String(x.id) === String(id));
+  return s ? (s.events || ["goal"]) : ["goal"];
+}
+async function openLiveSubDialog(type, id, title) {
+  const ok = await ensurePushPermission();
+  if (!ok) { toast("فعّل إشعارات التطبيق من الإعدادات أولاً."); return; }
+  const current = subEvents(type, id);
+  openSheet((card, close) => {
+    card.append(el("div", "poll-q", "إشعارات: " + title));
+    const checks = {};
+    for (const ev of ["goal", "card", "corner"]) {
+      const label = ev === "goal" ? "أهداف" : ev === "card" ? "بطاقات" : "ركنيات";
+      const wrap = el("label", "row");
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = current.includes(ev);
+      checks[ev] = cb;
+      wrap.append(cb, document.createTextNode(" " + label));
+      card.append(wrap);
+    }
+    const save = el("button", "btn primary", "حفظ");
+    save.onclick = async () => {
+      const evs = Object.keys(checks).filter((k) => checks[k].checked);
+      try {
+        if (!evs.length) {
+          await api.liveUnsubscribe(type, id);
+          S.liveSubs = (S.liveSubs || []).filter((s) => !(s.type === type && String(s.id) === String(id)));
+        } else {
+          await api.liveSubscribe(type, id, evs);
+          const idx = (S.liveSubs || []).findIndex((s) => s.type === type && String(s.id) === String(id));
+          const obj = { type: type, id: String(id), events: evs };
+          if (idx >= 0) S.liveSubs[idx] = obj; else S.liveSubs.push(obj);
+        }
+      } catch (e) { toast("تعذّر حفظ الإعدادات"); return; }
+      toast("تم حفظ الإعدادات ✅");
+      close();
+      render();
+    };
+    const unsub = el("button", "btn", "إلغاء الاشتراك");
+    unsub.onclick = async () => {
+      try { await api.liveUnsubscribe(type, id); } catch (e) {}
+      S.liveSubs = (S.liveSubs || []).filter((s) => !(s.type === type && String(s.id) === String(id)));
+      toast("تم إلغاء الاشتراك");
+      close();
+      render();
+    };
+    card.append(save, unsub);
+  });
+}
+
+function renderTodayMatches(screen) {
+  const data = S.todayMatches;
+  if (!data || data.loading) {
+    screen.append(el("p", "muted", "جاري تحميل مباريات اليوم..."));
+    if (!data) loadTodayMatches();
+    return;
+  }
+  const leagues = data.leagues || [];
+  if (!leagues.length) {
+    screen.append(el("p", "muted", "ما في مباريات اليوم للدوريات الخمسة."));
+    const btn = el("button", "btn", "تحديث");
+    btn.onclick = () => { S.todayMatches = { leagues: [], loading: true }; loadTodayMatches(); };
+    screen.append(btn);
+    return;
+  }
+  for (const lg of leagues) {
+    const open = S.todayOpen[lg.id] !== false;
+    const headRow = el("div", "league-head");
+    const head = el("button", "league-toggle", (open ? "▾ " : "▸ ") + (lg.name_ar || lg.name || "دوري"));
+    head.onclick = () => { S.todayOpen[lg.id] = !open; render(); };
+    headRow.append(head);
+    const bell = el("button", "btn small notif-toggle", isSubscribed("league", lg.name) ? "🔔" : "🔕");
+    bell.onclick = (e) => { e.stopPropagation(); openLiveSubDialog("league", lg.name, lg.name_ar || lg.name); };
+    headRow.append(bell);
+    screen.append(headRow);
+    if (!open) continue;
+    for (const m of (lg.matches || [])) {
+      const card = el("div", "card match today-match");
+      card.style.cursor = "pointer";
+      const teams = el("div", "teams");
+      teams.append(el("span", "t home", m.home));
+      const st = m.status || "upcoming";
+      if (st === "live") {
+        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
+        else teams.append(el("span", "vs live", "LIVE"));
+      } else if (st === "ht") {
+        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
+        else teams.append(el("span", "vs", "HT"));
+      } else if (st === "ft") {
+        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
+        else teams.append(el("span", "vs", "FT"));
+      } else {
+        teams.append(el("span", "kickoff-time", fmtKickoff(m.kickoff)));
+      }
+      teams.append(el("span", "t away", m.away));
+      card.append(teams);
+      const meta = el("div", "meta");
+      if (st === "live") {
+        const pill = el("span", "live-pill"); pill.append(el("i", "live-dot"), document.createTextNode("LIVE")); meta.append(pill);
+        if (m.minute != null) meta.append(el("span", "live-clock", m.minute + "'"));
+      } else if (st === "ht") {
+        const pill = el("span", "live-pill ht"); pill.append(el("i", "live-dot"), document.createTextNode("HT")); meta.append(pill);
+      } else if (st === "ft") {
+        meta.append(el("span", "ft-tag", "FT"));
+      } else {
+        meta.append(el("span", null, fmtKickoff(m.kickoff)));
+      }
+      const bell = el("button", "btn small notif-toggle", isSubscribed("match", m.id) ? "🔔" : "🔕");
+      bell.onclick = (e) => { e.stopPropagation(); openLiveSubDialog("match", m.id, m.home + " - " + m.away); };
+      meta.append(bell);
+      card.append(meta);
+      card.onclick = () => { S.liveReturnTab = "matches"; S.liveMatchId = m.id; switchTab("live"); };
+      screen.append(card);
+    }
   }
 }
 
@@ -952,14 +1437,14 @@ function matchCard(m) {
     // full time: FT takes the place of the time
     meta.append(el("span", "ft-tag", "FT"));
   } else {
-    meta.append(el("span", null, fmtTime(m.kickoff)));
+    meta.append(el("span", null, fmtKickoff(m.kickoff)));
   }
   if (m.locked && !m.result && !kind) meta.append(el("span", "badge", "مقفلة"));
   if (m.pick && m.pick.points != null) meta.append(el("span", m.pick.points > 0 ? "gold" : "muted", "نقاطك: " + m.pick.points));
   card.append(meta);
   if (kind === "live" || kind === "ht") {
     const watch = el("button", "btn primary lv-watch", "📺 مشاهدة");
-    watch.onclick = (e) => { e.stopPropagation(); S.liveMatchId = m.id; switchTab("live"); };
+    watch.onclick = (e) => { e.stopPropagation(); S.liveReturnTab = "competitions"; S.liveMatchId = m.live_id || m.id; switchTab("live"); };
     card.append(watch);
   }
 
@@ -2656,15 +3141,15 @@ const NOTIF_GO = {
   league: { tab: "ranking" },
   sub: { tab: "me" },
   wheel: { tab: "me" },
-  lock: { tab: "matches" },
-  double: { tab: "matches" },
-  duel: { tab: "matches" },
+  lock: { tab: "competitions" },
+  double: { tab: "competitions" },
+  duel: { tab: "competitions" },
 };
 async function switchTab(tab, focus) {
   if (tab === "champions") { tab = "ranking"; S.rankView = "champions"; }
   if (!tab) return;
   const prevTab = S.tab;
-  const TAB_ORDER = { ranking: 0, challenge: 1, matches: 2, live: 3, me: 4 };
+  const TAB_ORDER = { ranking: 0, challenge: 1, competitions: 2, matches: 3, me: 4 };
   const dir = (TAB_ORDER[tab] ?? 1) >= (TAB_ORDER[prevTab] ?? 1) ? 1 : -1;
   document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab));
   S.tab = tab;
@@ -2681,7 +3166,9 @@ async function switchTab(tab, focus) {
         api.settings().then((d) => { S.settings = d; }).catch(() => {}),
         api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {}),
       ]).then(() => { render(); })
-    : (tab === "challenge" || tab === "live") ? Promise.resolve() : refresh(true);
+    : (tab === "challenge" || tab === "live") ? Promise.resolve()
+    : (tab === "matches") ? Promise.allSettled([loadTodayMatches(), loadLiveSubs()])
+    : refresh(true);
   setTimeout(() => { if (screen) screen.classList.remove("tab-switching"); }, 160);
   if (focus) {
     const t = document.querySelector(focus);
@@ -2691,7 +3178,7 @@ async function switchTab(tab, focus) {
 async function openNotif(n, close) {
   close();
   if (n.kind === "duel") { openDuelFromNotif(n); return; }
-  const go = NOTIF_GO[n.kind] || { tab: "matches" };
+  const go = NOTIF_GO[n.kind] || { tab: "competitions" };
   await switchTab(go.tab, go.focus);
 }
 function openNotifs() {

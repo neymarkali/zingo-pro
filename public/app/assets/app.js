@@ -14,7 +14,7 @@ const esc = (s) => String(s == null ? "" : s);
 
 const S = {
   tier: "free",
-  tab: "matches",
+  tab: "competitions",
   rankView: "ranking",
   me: null,
   round: null,
@@ -28,7 +28,13 @@ const S = {
   settings: null,
   pending: {},   // matchId -> {wdl, btts, combo} before the save round-trips
   openM: null,
+  liveMatchId: null,   // ext_id / match id currently being watched in the live tab
+  livePrevScore: null, // last score seen, to trigger the goal animation
   totalGuess: "",
+  todayMatches: null,   // { leagues: [...] } from /live/today
+  liveSubs: [],          // [{type,id,events}] notification subscriptions
+  todayOpen: {},        // league id -> bool collapsed state
+  liveReturnTab: "matches",
 };
 
 /* ---------- emblems (24 club crests) ---------- */
@@ -171,29 +177,13 @@ const Push = typeof window !== "undefined" && window.Capacitor && window.Capacit
   ? window.Capacitor.Plugins.PushNotifications
   : null;
 
-/* ---------- push notifications (FCM) ---------- */
-const FirebaseGuard = (typeof window !== "undefined" && window.Capacitor && window.Capacitor.Plugins)
-  ? window.Capacitor.Plugins.FirebaseGuard
+/* ---------- push notifications (OneSignal + FCM) ---------- */
+const OneSignalPush = (typeof window !== "undefined" && window.Capacitor && window.Capacitor.Plugins)
+  ? window.Capacitor.Plugins.OneSignalPush
   : null;
-async function firebaseAvailable() {
-  if (!FirebaseGuard) return false;
-  try {
-    const r = await FirebaseGuard.available();
-    return !!(r && r.value);
-  } catch {
-    return false;
-  }
-}
-async function initPush() {
-  if (!(await firebaseAvailable())) return;
+async function registerPushToken() {
   if (!Push) return;
-  try {
-    const perm = await Push.requestPermissions();
-    if (perm.receive !== "granted") return;
-    await Push.register();
-  } catch (e) {
-    console.warn("push init failed", e);
-  }
+  try { await Push.register(); } catch (e) { console.warn("push register failed", e); }
 }
 Push && Push.addListener("registration", async (t) => {
   const token = t && t.value;
@@ -201,11 +191,62 @@ Push && Push.addListener("registration", async (t) => {
   try { await api.pushRegister(token, "android"); } catch { /* best effort */ }
 });
 Push && Push.addListener("registrationError", (e) => console.warn("push reg error", e));
-Push && Push.addListener("pushNotificationReceived", (n) => {
+const LIVE_ALERT_CH = { goal: "zingo_goal_v1", card: "zingo_card_v1", corner: "zingo_corner_v1" };
+const LIVE_ALERT_ICON = { goal: "ic_stat_goal", card: "ic_stat_card", corner: "ic_stat_corner" };
+Push && Push.addListener("pushNotificationReceived", async (n) => {
   const title = (n && n.title) || "ZINGO";
   const body = (n && n.body) || "";
-  toast(title + " — " + body);
+  const data = (n && n.data) || {};
+  const ev = data.event || "";
+  // while the app is open, show a heads-up notification (same channel + sound as in background)
+  if (Local && LIVE_ALERT_CH[ev]) {
+    try {
+      await Local.requestPermissions();
+      await Local.schedule({
+        notifications: [{
+          id: notifId++,
+          title, body,
+          channelId: LIVE_ALERT_CH[ev],
+          smallIcon: LIVE_ALERT_ICON[ev],
+          iconColor: "#E6BF4D",
+          largeIcon: "res://ic_launcher",
+          extra: { screen: "live", match_id: data.match_id || null, event: ev },
+        }],
+      });
+      return;
+    } catch (e) { /* fall through to the in-app banner */ }
+  }
+  showLiveAlert(title, body, ev, data);
 });
+Local && Local.addListener("localNotificationActionPerformed", (a) => {
+  const extra = (a && a.notification && a.notification.extra) || {};
+  if (extra.screen === "live") {
+    if (extra.match_id) S.liveMatchId = Number(extra.match_id);
+    switchTab("live");
+  }
+});
+let liveAlertTimer = 0;
+function showLiveAlert(title, body, ev, data) {
+  const old = document.getElementById("live-alert-banner");
+  if (old) old.remove();
+  const icons = { goal: "⚽", card: "🟨", corner: "🚩" };
+  const b = el("div", "live-alert-banner " + (ev || "info"));
+  b.id = "live-alert-banner";
+  b.append(el("div", "la-icon", icons[ev] || "🔔"));
+  const tx = el("div", "la-text");
+  tx.append(el("div", "la-title", title), el("div", "la-body", body));
+  b.append(tx);
+  b.onclick = () => {
+    b.remove();
+    if (data && data.match_id) S.liveMatchId = Number(data.match_id);
+    switchTab("live");
+  };
+  document.body.append(b);
+  try { if (navigator.vibrate) navigator.vibrate(ev === "goal" ? [0, 180, 90, 180] : 90); } catch (e) {}
+  requestAnimationFrame(() => b.classList.add("show"));
+  clearTimeout(liveAlertTimer);
+  liveAlertTimer = setTimeout(() => { b.classList.remove("show"); setTimeout(() => b.remove(), 350); }, 5500);
+}
 Push && Push.addListener("pushNotificationActionPerformed", (a) => {
   const data = (a && a.notification && a.notification.data) || {};
   if (data.screen === "matches") switchTab("matches");
@@ -215,6 +256,65 @@ Push && Push.addListener("pushNotificationActionPerformed", (a) => {
   if (data.screen === "live") switchTab("live");
   if (data.screen === "me") switchTab("me");
 });
+async function pushPermissionGranted() {
+  try {
+    if (OneSignalPush) { const r = await OneSignalPush.permission(); return !!(r && r.granted); }
+    if (Push) { const r = await Push.checkPermissions(); return !!(r && r.receive === "granted"); }
+  } catch (e) { /* plugin missing or old app */ }
+  return false;
+}
+async function requestPushPermission() {
+  try {
+    if (OneSignalPush) { const r = await OneSignalPush.requestPermission(); return !!(r && r.granted); }
+    if (Push) { const r = await Push.requestPermissions(); return !!(r && r.receive === "granted"); }
+    if (typeof Notification !== "undefined") {
+      const p = await Notification.requestPermission();
+      return p === "granted";
+    }
+  } catch (e) { /* old app without the plugin */ }
+  return false;
+}
+async function ensurePushPermission() {
+  if (await pushPermissionGranted()) { registerPushToken(); return true; }
+  const ok = await requestPushPermission();
+  if (ok) registerPushToken();
+  return ok;
+}
+/* Ask for notification permission only after the user finished onboarding and
+   saw the app. The explanation screen says what the alerts are for; the system
+   dialog opens only when the user taps «فعّل الإشعارات». Never on first launch. */
+async function maybeAskPush() {
+  if (!OneSignalPush && !Push) return;
+  if (await pushPermissionGranted()) { registerPushToken(); return; }
+  const last = Number((store.get("push_prompt_at", 0) || {}).data) || 0;
+  if (last && Date.now() - last < 3 * 24 * 3600 * 1000) return;
+  if (document.getElementById("push-prompt")) return;
+  const sheet = openSheet((card, close) => {
+    card.append(el("div", "logo big", "ZINGO"));
+    card.append(el("div", "poll-q", "خلّينا نبلّغك بالأهم 🔔"));
+    card.append(el("p", "muted small", "فعّل الإشعارات لتصلك هالأخبار أول ما تصير:"));
+    const list = el("div", "perks");
+    for (const line of ["⚽ جولة جديدة ونزول المباريات", "⏰ تذكير قبل ما يقفل التوقع بنص ساعة", "🏆 جائزة أو تحدّي جديد"]) {
+      list.append(el("div", "perk", "• " + line));
+    }
+    card.append(list);
+    card.append(el("p", "small muted", "ما في دعايات — منبعتلك بس المهم."));
+    const yes = el("button", "btn primary", "فعّل الإشعارات");
+    yes.onclick = async () => {
+      yes.disabled = true;
+      const ok = await requestPushPermission();
+      store.set("push_prompt_at", Date.now());
+      close();
+      if (ok) { toast("تم تفعيل الإشعارات ✅"); registerPushToken(); }
+      else toast("ما في إذن إشعارات — فيك تفعّلها من إعدادات التطبيق.");
+    };
+    const later = el("button", "btn", "ليس الآن");
+    later.onclick = () => { store.set("push_prompt_at", Date.now()); close(); };
+    card.append(yes);
+    card.append(later);
+  });
+  sheet.id = "push-prompt";
+}
 let notifId = 1;
 async function notify(title, body) {
   toast(title + " — " + body);
@@ -310,7 +410,7 @@ function goBackOneStep() {
   const adm = document.querySelector(".adm");
   if (adm) { adm.remove(); return true; }
   // any other tab goes back to the main matches screen
-  if (S.tab !== "matches") { switchTab("matches"); return true; }
+  if (S.tab !== "competitions") { switchTab("competitions"); return true; }
   return false;
 }
 if (AppPlugin && AppPlugin.addListener) {
@@ -365,17 +465,9 @@ async function boot() {
     S.me = me;
     net(true);
     hideBoot();
-    initPush();
     if (!me.consent_ok || !me.player) { hideBoot(); return showOnboard(me); }
-    $("#tabbar").hidden = false;
-    $("#tiers").hidden = false;
-    $("#onboard").hidden = true;
-    await refresh(true);
-    checkFrameUnlocks();
-    loadWheel();
-    loadNotifs();
-    api.settings().then((d) => { S.settings = d; }).catch(() => {});
-    api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {});
+    if (!me.poll_voted) { hideBoot(); return showPollGate(me); }
+    await enterApp();
   } catch (e) {
     net(false);
     hideBoot();
@@ -392,17 +484,64 @@ async function boot() {
   }
 }
 
+async function enterApp() {
+  $("#tabbar").hidden = false;
+  $("#tiers").hidden = false;
+  $("#onboard").hidden = true;
+  await refresh(true);
+  checkFrameUnlocks();
+  loadWheel();
+  loadNotifs();
+  api.settings().then((d) => { S.settings = d; }).catch(() => {});
+  api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {});
+  // ask about notifications after the user is inside the app and sees what it is
+  setTimeout(() => { maybeAskPush().catch(() => {}); }, 1500);
+}
+
+/* ---------- mandatory PRO poll: one answer before entering the app ---------- */
+const PRO_POLL_Q = "مين رح يشارك بمسابقة PRO؟";
+const PRO_POLL_OPTS = ["✅ رح شارك", "❌ ما رح شارك", "🤔 مش متأكد"];
+function showPollGate(me) {
+  if (document.getElementById("poll-gate")) return;
+  const gate = el("div", "poll-gate");
+  gate.id = "poll-gate";
+  const card = el("div", "poll-card");
+  card.append(el("div", "logo big", "ZINGO"));
+  card.append(el("div", "poll-q", PRO_POLL_Q));
+  card.append(el("p", "muted small", "صوّت مرة واحدة بس، وبعدها بتفوت عالتطبيق."));
+  const btns = [];
+  PRO_POLL_OPTS.forEach((label, i) => {
+    const b = el("button", "btn poll-opt", label);
+    b.onclick = async () => {
+      btns.forEach((x) => { x.disabled = true; });
+      try {
+        await api.poll(i);
+        S.me = { ...(S.me || me || {}), poll_voted: true };
+        gate.remove();
+        await enterApp();
+      } catch (e) {
+        btns.forEach((x) => { x.disabled = false; });
+        toast(errorText(e));
+      }
+    };
+    btns.push(b);
+    card.append(b);
+  });
+  gate.append(card);
+  document.body.append(gate);
+}
+
 async function refresh(silent) {
   if (!silent) net(navigator.onLine);
   if (!tierOpen(S.tier)) { S.round = null; S.ranking = null; render(); return; }
   const tasks = [];
   tasks.push(load("round:" + S.tier, () => api.round(S.tier)).then((r) => { S.round = r.data; if (r.stale) S.stale = true; S.liveAt = Math.floor(Date.now() / 1000); }));
-  if (S.tab === "ranking" || S.tab === "matches") {
+  if (S.tab === "ranking" || S.tab === "competitions") {
     tasks.push(load("ranking:" + S.tier, () => api.ranking(S.tier)).then((r) => { S.ranking = r.data; }));
     tasks.push(loadClaims());
     tasks.push(api.forms(S.tier).then((d) => { S.forms = (d && d.forms) || {}; }).catch(() => {}));
   }
-  if (S.tab === "matches") tasks.push(api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {}));
+  if (S.tab === "competitions") tasks.push(api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {}));
   if (S.tab === "ranking") tasks.push(api.leagues().then((d) => { S.leagues = d.leagues || []; }).catch(() => {}));
   if (S.tab === "me") tasks.push(api.settings().then((d) => { S.settings = d; }).catch(() => {}));
   if (S.tab === "ranking" || S.tab === "champions") {
@@ -543,10 +682,8 @@ function showOnboard(me) {
       S.me = await api.profile({ name });
       store.set("me", S.me);
       $("#onboard").hidden = true;
-      $("#tabbar").hidden = false;
-      $("#tiers").hidden = false;
-      await refresh(true);
-      loadWheel();
+      if (!S.me.poll_voted) return showPollGate(S.me);
+      await enterApp();
     } catch (e) {
       err.textContent = errorText(e);
       err.hidden = false;
@@ -559,16 +696,18 @@ function showOnboard(me) {
 /* ---------- screens ---------- */
 function render() {
   syncAdminBtn();
-  if (S.tab !== "matches") stopLiveReload();
+  if (S.tab !== "competitions") stopLiveReload();
+  if (S.tab !== "live") stopLivePitch();
   const screen = $("#screen");
   // «حسابي»، «التحدي» و«المباشر» ما بيستنوا جولة: بيبينوا حتى قبل ما تنزل المباريات
-  const own = S.tab === "me" || S.tab === "challenge" || S.tab === "live";
+  const own = S.tab === "me" || S.tab === "challenge" || S.tab === "live" || S.tab === "matches";
   // keep the current screen until data arrives, so switching tabs never flashes empty
   if (!own && !S.round && !S.ranking && !S.champions) return;
   screen.replaceChildren();
   if (!S.round && !S.ranking && !S.champions && !own) return;
   if (S.stale) screen.append(el("p", "muted small", "بتشوف آخر نسخة محفوظة — في مشكلة بالاتصال."));
-  if (S.tab === "matches") { if (tierOpen(S.tier)) renderMatches(screen); else renderTierLock(screen); }
+  if (S.tab === "competitions") { if (tierOpen(S.tier)) renderMatches(screen); else renderTierLock(screen); }
+  if (S.tab === "matches") { renderTodayMatches(screen); }
   if (S.tab === "ranking") { if (tierOpen(S.tier)) renderRanking(screen); else renderTierLock(screen); }
   if (S.tab === "champions") renderChampions(screen);
   if (S.tab === "challenge") mountChallenge(screen, { toast });
@@ -576,24 +715,377 @@ function render() {
   if (S.tab === "me") renderMe(screen);
 }
 
-/* «المباشر»: تاب جاهز، والمحتوى بينزل عليه أول ما يصير في شي نعرضه */
+/* ---------- «المباشر»: الملعب الحي (بيانات حقيقية من /live/{id}) ---------- */
+let lpTimer = null, lpDrift = null, lpCtl = null;
+function stopLivePitch() {
+  if (lpTimer) { clearInterval(lpTimer); lpTimer = null; }
+  if (lpDrift) { clearInterval(lpDrift); lpDrift = null; }
+  if (lpCtl) { lpCtl.active = false; lpCtl = null; }
+}
+const LP_SVG = `
+    <svg class="lp-pitch" viewBox="-4 -4 113 76" role="img" aria-label="ملعب كرة قدم والكرة بمكانها الحالي">
+      <defs>
+        <pattern id="lpStripes" width="13.125" height="68" patternUnits="userSpaceOnUse">
+          <rect width="6.56" height="68" fill="rgba(255,255,255,0.035)"/>
+        </pattern>
+        <radialGradient id="lpLight" cx="50%" cy="0%" r="75%">
+          <stop offset="0" stop-color="#fff" stop-opacity=".16"/>
+          <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="lpVig" cx="50%" cy="50%" r="70%">
+          <stop offset=".6" stop-color="#000" stop-opacity="0"/>
+          <stop offset="1" stop-color="#000" stop-opacity=".35"/>
+        </radialGradient>
+        <filter id="lpShadow" x="-50%" y="-50%" width="200%" height="200%">
+          <feDropShadow dx=".3" dy=".5" stdDeviation=".4" flood-color="#000" flood-opacity=".5"/>
+        </filter>
+      </defs>
+      <rect x="-4" y="-4" width="113" height="76" fill="#1f5a3a"/>
+      <rect x="0" y="0" width="105" height="68" fill="url(#lpStripes)"/>
+      <g fill="none" stroke="rgba(238,242,250,0.8)" stroke-width="0.4">
+        <rect x="0" y="0" width="105" height="68"/>
+        <line x1="52.5" y1="0" x2="52.5" y2="68"/>
+        <circle cx="52.5" cy="34" r="9.15"/>
+        <circle cx="52.5" cy="34" r="0.4" fill="rgba(238,242,250,0.8)"/>
+        <rect x="0" y="13.84" width="16.5" height="40.32"/>
+        <rect x="88.5" y="13.84" width="16.5" height="40.32"/>
+        <rect x="0" y="24.84" width="5.5" height="18.32"/>
+        <rect x="99.5" y="24.84" width="5.5" height="18.32"/>
+        <path d="M 0 2.5 A 2.5 2.5 0 0 0 2.5 0"/>
+        <path d="M 102.5 0 A 2.5 2.5 0 0 0 105 2.5"/>
+        <path d="M 0 65.5 A 2.5 2.5 0 0 1 2.5 68"/>
+        <path d="M 102.5 68 A 2.5 2.5 0 0 1 105 65.5"/>
+      </g>
+      <rect x="-2.2" y="30.2" width="2.2" height="7.6" fill="rgba(255,255,255,0.1)" stroke="#eef2fa" stroke-width="0.4"/>
+      <rect x="105" y="30.2" width="2.2" height="7.6" fill="rgba(255,255,255,0.1)" stroke="#eef2fa" stroke-width="0.4"/>
+      <rect x="0" y="0" width="105" height="68" fill="url(#lpLight)"/>
+      <rect x="0" y="0" width="105" height="68" fill="url(#lpVig)"/>
+      <g id="lp-trail" stroke-linecap="round"></g>
+      <circle id="lp-ring" class="lp-ring" cx="52.5" cy="34" r="2.6" fill="none" stroke="#f6c750" stroke-width=".5"/>
+      <circle id="lp-ball" cx="52.5" cy="34" r="1.25" fill="#ffffff" filter="url(#lpShadow)"/>
+    </svg>`;
+const LP_CX = 52.5, LP_CY = 34, LP_TRAIL_MS = 900;
+let lpBannerTimers = new WeakMap();
+function lpBanner(c, text, kind, ms) {
+  const b = c.els.banner;
+  b.className = "lp-banner";
+  void b.offsetWidth;
+  b.textContent = text;
+  b.className = "lp-banner show " + (kind || "info");
+  clearTimeout(lpBannerTimers.get(b));
+  lpBannerTimers.set(b, setTimeout(() => b.classList.remove("show"), ms || 1500));
+}
+function lpSetBall(c, x, y) {
+  c.x = x; c.y = y;
+  c.els.ball.setAttribute("cx", x.toFixed(2));
+  c.els.ball.setAttribute("cy", y.toFixed(2));
+  c.els.ring.setAttribute("cx", x.toFixed(2));
+  c.els.ring.setAttribute("cy", y.toFixed(2));
+}
+function lpMoveTo(c, tx, ty, dur) {
+  return new Promise((res) => {
+    const sx = c.x, sy = c.y, t0 = performance.now();
+    const step = (tm) => {
+      if (!c.active) return res();
+      const k = Math.min(1, (tm - t0) / dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      lpSetBall(c, sx + (tx - sx) * e, sy + (ty - sy) * e);
+      if (k < 1) requestAnimationFrame(step); else res();
+    };
+    requestAnimationFrame(step);
+  });
+}
+function lpPulse(c) {
+  const r = c.els.ring;
+  r.classList.remove("pulse");
+  void r.getBoundingClientRect();
+  r.classList.add("pulse");
+}
+function lpPaintScore(c, pop) {
+  c.els.scoreEl.textContent = c.hg + " - " + c.ag;
+  if (pop) {
+    c.els.scoreEl.classList.remove("pop");
+    void c.els.scoreEl.offsetWidth;
+    c.els.scoreEl.classList.add("pop");
+  }
+  const lead = c.hg > c.ag ? c.homeName + " متقدم" : (c.ag > c.hg ? c.awayName + " متقدم" : "مباراة متعادلة");
+  c.els.statusEl.textContent = lead;
+}
+function lpAddEventRow(c, ev) {
+  const empty = c.els.eventsEl.querySelector(".lp-empty");
+  if (empty) empty.remove();
+  const row = el("div", "lp-ev " + (ev.type || "info"));
+  const tm = el("time", null, (ev.minute != null ? ev.minute : 0) + "'");
+  const tx = el("span", null, ev.text || "");
+  row.append(tm, tx);
+  c.els.eventsEl.prepend(row);
+}
+function lpResetBall(c) { c.trail = []; lpSetBall(c, LP_CX, LP_CY); }
+async function lpIdleDrift(c) {
+  if (!c.active || c.busy) return;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  await lpMoveTo(c, rnd(43, 62), rnd(24, 44), rnd(1700, 2300));
+}
+async function lpPlayEvent(c, ev) {
+  c.busy = true;
+  const isHome = ev.side === "home";
+  const teamName = isHome ? c.homeName : c.awayName;
+  const goalX = isHome ? 103 : 2;
+  const goalY = 28 + Math.random() * 12;
+  if (ev.type === "danger") {
+    lpBanner(c, "هجوم خطير", "danger", 1300);
+    await lpMoveTo(c, isHome ? 88 + Math.random() * 9 : 8 + Math.random() * 9, 22 + Math.random() * 24, 1300);
+  } else if (ev.type === "shot") {
+    lpBanner(c, "تسديدة!", "gold", 1000);
+    await lpMoveTo(c, goalX, goalY, 900);
+    lpPulse(c);
+    await new Promise((r) => setTimeout(r, 700));
+    lpResetBall(c);
+  } else if (ev.type === "var") {
+    lpBanner(c, "فار: مراجعة الهدف", "var", 2200);
+    await lpMoveTo(c, goalX, goalY, 1000);
+    lpPulse(c);
+    await new Promise((r) => setTimeout(r, 1500));
+  } else if (ev.type === "goal") {
+    await lpMoveTo(c, goalX, goalY, 900);
+    lpPulse(c);
+    c.els.pitchWrap.classList.remove("flash");
+    void c.els.pitchWrap.offsetWidth;
+    c.els.pitchWrap.classList.add("flash");
+    if (isHome) c.hg++; else c.ag++;
+    lpPaintScore(c, true);
+    lpBanner(c, "هدف لـ " + teamName + "!", "gold", 2200);
+    await new Promise((r) => setTimeout(r, 1700));
+    lpResetBall(c);
+  } else if (ev.type === "card") {
+    lpBanner(c, ev.text || "بطاقة", "card", 1400);
+    await new Promise((r) => setTimeout(r, 1000));
+  } else {
+    lpBanner(c, ev.text || "تحديث المباراة", "info", 1600);
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  c.busy = false;
+}
+async function lpPump(c) {
+  if (c.playing) return;
+  c.playing = true;
+  while (c.queue.length && c.active) await lpPlayEvent(c, c.queue.shift());
+  c.playing = false;
+  if (!c.active) return;
+  // the snapshot score is the truth once every goal animation has finished
+  const changed = c.hg !== c.target.hg || c.ag !== c.target.ag;
+  c.hg = c.target.hg; c.ag = c.target.ag;
+  lpPaintScore(c, changed);
+}
+function lpUpdatePickRow(c) {
+  const row = c.els.pickRow;
+  if (!row) return;
+  const ms = (S.round && S.round.matches) || [];
+  const m = ms.find((x) => Number(x.live_id) === Number(c.matchId));
+  const p = m && m.pick;
+  if (!p || !p.wdl) { row.hidden = true; return; }
+  const txt = p.wdl === "1" ? ("فوز " + c.homeName) : (p.wdl === "2" ? ("فوز " + c.awayName) : "تعادل");
+  c.els.pickTxt.textContent = txt;
+  c.els.pickState.textContent = c.hg > c.ag ? (p.wdl === "1" ? "توقعك على الطريق" : "توقعك بخطر")
+    : (c.ag > c.hg ? (p.wdl === "2" ? "توقعك على الطريق" : "توقعك بخطر") : (p.wdl === "X" ? "توقعك على الطريق" : "لسا مفتوح"));
+  row.hidden = false;
+}
+function lpSetOffline(c, on) {
+  c.offline = on;
+  c.els.content.hidden = on;
+  if (on) {
+    c.els.liveTag.textContent = "غير متصل";
+    c.els.liveTag.className = "lp-live-tag off";
+    c.els.banner.classList.remove("show");
+    if (!c.els.offlineEl) {
+      const box = el("div", "lp-offline");
+      box.append(el("div", "lp-off-ic", "📡"));
+      box.append(el("h3", null, "ما في اتصال، حاول مرة ثانية"));
+      box.append(el("p", null, "ما منعرض بيانات قديمة كأنها حية. اتأكد من الإنترنت وجرّب من جديد."));
+      const retry = el("button", "lp-retry", "حاول مرة ثانية");
+      retry.type = "button";
+      retry.onclick = () => { if (c.active) { lpSetOffline(c, false); lpPoll(c); } };
+      box.append(retry);
+      c.els.offlineEl = box;
+      c.els.wrap.append(box);
+    }
+    c.els.offlineEl.hidden = false;
+  } else if (c.els.offlineEl) {
+    c.els.offlineEl.hidden = true;
+  }
+}
+function lpApply(c, d) {
+  if (!c.active || !d) return;
+  c.homeName = d.home.name; c.awayName = d.away.name;
+  c.els.homeName.textContent = d.home.name;
+  c.els.awayName.textContent = d.away.name;
+  c.target = { hg: Number(d.home.score) || 0, ag: Number(d.away.score) || 0 };
+  const st = d.status;
+  c.els.liveTag.textContent = st === "live" ? "● مباشر" : st === "ht" ? "● بين الشوطين" : st === "ft" ? "انتهت" : "لم تبدأ";
+  c.els.liveTag.className = "lp-live-tag " + (st === "live" ? "on" : st === "ht" ? "ht" : "off");
+  c.els.minuteEl.textContent = st === "ht" ? "بين الشوطين" : st === "ft" ? "انتهت المباراة" : st === "upcoming" ? "لم تبدأ" : "الدقيقة " + (Number(d.minute) || 0) + "'";
+  if (st !== "live" && st !== "ht") {
+    c.els.statusEl.textContent = st === "ft" ? "النتيجة النهائية" : (d.status_text || "");
+  }
+  if (c.first) { c.first = false; c.hg = c.target.hg; c.ag = c.target.ag; lpPaintScore(c, false); }
+  lpUpdatePickRow(c);
+  for (const ev of d.events || []) {
+    if (!ev || !ev.id || c.seen.has(ev.id)) continue;
+    c.seen.add(ev.id);
+    lpAddEventRow(c, ev);
+    c.queue.push(ev);
+  }
+  lpPump(c);
+}
+async function lpPoll(c) {
+  if (!c.active) return;
+  const seq = ++c.seq;
+  try {
+    const d = await api.liveMatch(c.matchId);
+    if (!c.active || seq !== c.seq) return;
+    lpSetOffline(c, false);
+    lpApply(c, d);
+  } catch (e) {
+    if (!c.active || seq !== c.seq) return;
+    lpSetOffline(c, true);
+  }
+}
+function lpTrailFrame(now) {
+  const c = lpCtl;
+  if (c && c.active && c.els && c.els.trailG) {
+    const last = c.trail[c.trail.length - 1];
+    if (!last || Math.hypot(last.x - c.x, last.y - c.y) > 0.15) c.trail.push({ x: c.x, y: c.y, t: now });
+    c.trail = c.trail.filter((p) => now - p.t < LP_TRAIL_MS);
+    let html = "";
+    for (let i = 1; i < c.trail.length; i++) {
+      const a = c.trail[i - 1], b = c.trail[i];
+      const alpha = Math.max(0, 1 - (now - b.t) / LP_TRAIL_MS);
+      html += `<line x1="${a.x.toFixed(2)}" y1="${a.y.toFixed(2)}" x2="${b.x.toFixed(2)}" y2="${b.y.toFixed(2)}" stroke="#fff3c4" stroke-width="${(0.3 + alpha * 0.9).toFixed(2)}" opacity="${(alpha * 0.85).toFixed(3)}"/>`;
+    }
+    c.els.trailG.innerHTML = html;
+  }
+  requestAnimationFrame(lpTrailFrame);
+}
+requestAnimationFrame(lpTrailFrame);
+
+function renderLiveList(wrap) {
+  const top = el("div", "lp-top");
+  top.append(el("span", "lp-head-title", "المباشر"), el("span", "lp-live-tag on", "● مباشر"));
+  wrap.append(top);
+  wrap.append(el("p", "lp-sub", "مباريات الدوري الإنكليزي المباشرة هلق — اضغط على مباراة لتشوف الملعب."));
+  const listBox = el("div", "lp-list");
+  wrap.append(listBox);
+  async function load(quiet) {
+    if (!quiet) listBox.replaceChildren(el("p", "lp-empty", "عم ندوّر على مباريات مباشرة..."));
+    try {
+      const d = await api.liveList();
+      const ms = d.matches || [];
+      listBox.replaceChildren();
+      if (!ms.length) {
+        const box = el("div", "lp-empty-box");
+        box.append(el("div", "lp-off-ic", "⚽"), el("p", null, "ما في مباريات مباشرة هلق بالدوري الإنكليزي."));
+        const retry = el("button", "lp-retry", "حدّث");
+        retry.type = "button";
+        retry.onclick = () => load(false);
+        box.append(retry);
+        listBox.append(box);
+        return;
+      }
+      for (const m of ms) {
+        const row = el("button", "lp-pick");
+        row.type = "button";
+        const sc = el("span", "lp-pick-score", m.score.hg + " - " + m.score.ag);
+        const tx = el("span", "lp-pick-tx");
+        tx.append(el("strong", null, m.home + " × " + m.away));
+        tx.append(el("small", null, m.status === "ht" ? "بين الشوطين" : "الدقيقة " + (Number(m.minute) || 0) + "'"));
+        row.append(sc, tx);
+        row.onclick = () => { stopLivePitch(); S.liveMatchId = m.id; render(); };
+        listBox.append(row);
+      }
+    } catch (e) {
+      if (quiet) return;
+      listBox.replaceChildren();
+      const box = el("div", "lp-offline");
+      box.append(el("div", "lp-off-ic", "📡"));
+      box.append(el("h3", null, "ما في اتصال، حاول مرة ثانية"));
+      box.append(el("p", null, "ما قدرنا نجيب المباريات الحية هلق."));
+      const retry = el("button", "lp-retry", "حاول مرة ثانية");
+      retry.type = "button";
+      retry.onclick = () => load(false);
+      box.append(retry);
+      listBox.append(box);
+    }
+  }
+  lpTimer = setInterval(() => { if (!document.hidden && S.tab === "live" && S.liveMatchId == null) load(false); }, 20000);
+  load(false);
+}
+
+function startLivePitchScreen(wrap, matchId) {
+  const top = el("div", "lp-top");
+  const back = el("button", "lp-back", "‹ رجوع");
+  back.type = "button";
+  back.onclick = () => { stopLivePitch(); S.liveMatchId = null; switchTab(S.liveReturnTab || "matches"); };
+  const liveTag = el("span", "lp-live-tag on", "● مباشر");
+  top.append(back, el("span", "lp-head-title", "المباراة الحية"), liveTag);
+  wrap.append(top);
+
+  const content = el("div", "lp-content");
+
+  const sb = el("section", "lp-scoreboard");
+  const homeName = el("div", "lp-team home", "…"), awayName = el("div", "lp-team away", "…");
+  const scoreEl = el("div", "lp-score", "0 - 0");
+  const meta = el("div", "lp-meta");
+  const minuteEl = el("span", null, "—"), statusEl = el("span", "lp-status", "");
+  meta.append(minuteEl, statusEl);
+  sb.append(homeName, scoreEl, awayName, meta);
+
+  const pitchWrap = el("div", "lp-pitch-wrap");
+  pitchWrap.innerHTML = LP_SVG;
+  const banner = el("div", "lp-banner", "");
+  pitchWrap.append(banner);
+
+  const pickRow = el("div", "lp-pickrow");
+  pickRow.hidden = true;
+  const pickMine = el("span", "lp-pick-mine");
+  pickMine.append(el("span", "lp-pick-label", "توقعك"), el("strong", "lp-pick-txt", ""));
+  const pickState = el("span", "lp-pick-state", "");
+  pickRow.append(pickMine, pickState);
+
+  const eventsEl = el("section", "lp-events");
+  eventsEl.append(el("p", "lp-empty", "الأحداث بتنعرض هون بالترتيب الزمني."));
+  content.append(sb, pitchWrap, pickRow, eventsEl);
+
+  const c = {
+    active: true, matchId: Number(matchId), seq: 0, first: true, hg: 0, ag: 0, target: { hg: 0, ag: 0 },
+    homeName: "", awayName: "", x: LP_CX, y: LP_CY, trail: [], busy: false, queue: [], playing: false, seen: new Set(), offline: false,
+    els: {
+      wrap, content, homeName, awayName, scoreEl, minuteEl, statusEl, banner, pitchWrap, eventsEl, liveTag, pickRow,
+      pickTxt: pickMine.querySelector(".lp-pick-txt"), pickState,
+      ball: pitchWrap.querySelector("#lp-ball"), ring: pitchWrap.querySelector("#lp-ring"), trailG: pitchWrap.querySelector("#lp-trail"),
+      offlineEl: null,
+    },
+  };
+  wrap.append(content);
+  lpCtl = c;
+  lpResetBall(c);
+
+  lpTimer = setInterval(() => { if (!document.hidden && S.tab === "live" && c.active) lpPoll(c); }, 5000);
+  lpDrift = setInterval(() => {
+    if (c.active && !c.busy && !c.playing && !c.queue.length && !c.offline && c.els.content && !c.els.content.hidden) lpIdleDrift(c);
+  }, 2600);
+  lpPoll(c);
+}
+
 function renderLive(screen) {
-  const wrap = el("div", "lv-page");
-  const hero = el("section", "lv-hero");
-  const badge = el("span", "lv-badge");
-  badge.append(el("i"), document.createTextNode("LIVE"));
-  hero.append(badge);
-  hero.append(el("h2", "lv-title", "المباشر"));
-  hero.append(el("p", "lv-sub", "كل ما يخص المباريات المباشرة والنتائج لحظة بلحظة رح يطلع هون."));
-  const soon = el("div", "lv-soon");
-  soon.append(el("span", "lv-soon-tag", "قريباً"));
-  soon.append(el("span", "lv-soon-txt", "عم نجهزها — خليك قريب"));
-  hero.append(soon);
-  wrap.append(hero);
+  stopLivePitch();
+  const wrap = el("div", "lp-page");
   screen.append(wrap);
+  if (S.liveMatchId == null) { renderLiveList(wrap); return; }
+  startLivePitchScreen(wrap, S.liveMatchId);
 }
 
 const fmtTime = (ts) => new Date(ts * 1000).toLocaleString("ar", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+const fmtKickoff = (ts) => new Date(ts * 1000).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit" });
 
 function renderTierLock(screen) {
   const label = tierName(S.tier);
@@ -761,7 +1253,145 @@ function renderMatches(screen) {
   screen.append(total);
   // refresh once a minute while any match is live or at half time
   if (ms.some((m) => ["live", "ht"].includes(liveKind(m)))) {
-    liveReload = setInterval(() => { if (!document.hidden && S.tab === "matches") refresh(true); }, 60000);
+    liveReload = setInterval(() => { if (!document.hidden && (S.tab === "competitions" || S.tab === "live")) refresh(true); }, 30000);
+  }
+}
+
+async function loadTodayMatches() {
+  if (!S.todayMatches) S.todayMatches = { leagues: [], loading: true };
+  try {
+    const d = await api.todayMatches();
+    S.todayMatches = (d && Array.isArray(d.leagues)) ? { leagues: d.leagues, updated_at: d.updated_at || null, loading: false } : { leagues: [], loading: false };
+  } catch (e) {
+    S.todayMatches = S.todayMatches || { leagues: [], loading: false };
+    S.todayMatches.loading = false;
+  }
+  render();
+}
+
+async function loadLiveSubs() {
+  try {
+    const d = await api.liveSubs();
+    S.liveSubs = (d && Array.isArray(d.subs)) ? d.subs : [];
+  } catch (e) { S.liveSubs = S.liveSubs || []; }
+  render();
+}
+function isSubscribed(type, id) {
+  return (S.liveSubs || []).some((s) => s.type === type && String(s.id) === String(id));
+}
+function subEvents(type, id) {
+  const s = (S.liveSubs || []).find((x) => x.type === type && String(x.id) === String(id));
+  return s ? (s.events || ["goal"]) : ["goal"];
+}
+async function openLiveSubDialog(type, id, title) {
+  const ok = await ensurePushPermission();
+  if (!ok) { toast("فعّل إشعارات التطبيق من الإعدادات أولاً."); return; }
+  const current = subEvents(type, id);
+  openSheet((card, close) => {
+    card.append(el("div", "poll-q", "إشعارات: " + title));
+    const checks = {};
+    for (const ev of ["goal", "card", "corner"]) {
+      const label = ev === "goal" ? "أهداف" : ev === "card" ? "بطاقات" : "ركنيات";
+      const wrap = el("label", "row");
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = current.includes(ev);
+      checks[ev] = cb;
+      wrap.append(cb, document.createTextNode(" " + label));
+      card.append(wrap);
+    }
+    const save = el("button", "btn primary", "حفظ");
+    save.onclick = async () => {
+      const evs = Object.keys(checks).filter((k) => checks[k].checked);
+      try {
+        if (!evs.length) {
+          await api.liveUnsubscribe(type, id);
+          S.liveSubs = (S.liveSubs || []).filter((s) => !(s.type === type && String(s.id) === String(id)));
+        } else {
+          await api.liveSubscribe(type, id, evs);
+          const idx = (S.liveSubs || []).findIndex((s) => s.type === type && String(s.id) === String(id));
+          const obj = { type: type, id: String(id), events: evs };
+          if (idx >= 0) S.liveSubs[idx] = obj; else S.liveSubs.push(obj);
+        }
+      } catch (e) { toast("تعذّر حفظ الإعدادات"); return; }
+      toast("تم حفظ الإعدادات ✅");
+      close();
+      render();
+    };
+    const unsub = el("button", "btn", "إلغاء الاشتراك");
+    unsub.onclick = async () => {
+      try { await api.liveUnsubscribe(type, id); } catch (e) {}
+      S.liveSubs = (S.liveSubs || []).filter((s) => !(s.type === type && String(s.id) === String(id)));
+      toast("تم إلغاء الاشتراك");
+      close();
+      render();
+    };
+    card.append(save, unsub);
+  });
+}
+
+function renderTodayMatches(screen) {
+  const data = S.todayMatches;
+  if (!data || data.loading) {
+    screen.append(el("p", "muted", "جاري تحميل مباريات اليوم..."));
+    if (!data) loadTodayMatches();
+    return;
+  }
+  const leagues = data.leagues || [];
+  if (!leagues.length) {
+    screen.append(el("p", "muted", "ما في مباريات اليوم للدوريات الخمسة."));
+    const btn = el("button", "btn", "تحديث");
+    btn.onclick = () => { S.todayMatches = { leagues: [], loading: true }; loadTodayMatches(); };
+    screen.append(btn);
+    return;
+  }
+  for (const lg of leagues) {
+    const open = S.todayOpen[lg.id] !== false;
+    const headRow = el("div", "league-head");
+    const head = el("button", "league-toggle", (open ? "▾ " : "▸ ") + (lg.name_ar || lg.name || "دوري"));
+    head.onclick = () => { S.todayOpen[lg.id] = !open; render(); };
+    headRow.append(head);
+    const bell = el("button", "btn small notif-toggle", isSubscribed("league", lg.name) ? "🔔" : "🔕");
+    bell.onclick = (e) => { e.stopPropagation(); openLiveSubDialog("league", lg.name, lg.name_ar || lg.name); };
+    headRow.append(bell);
+    screen.append(headRow);
+    if (!open) continue;
+    for (const m of (lg.matches || [])) {
+      const card = el("div", "card match today-match");
+      card.style.cursor = "pointer";
+      const teams = el("div", "teams");
+      teams.append(el("span", "t home", m.home));
+      const st = m.status || "upcoming";
+      if (st === "live") {
+        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
+        else teams.append(el("span", "vs live", "LIVE"));
+      } else if (st === "ht") {
+        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
+        else teams.append(el("span", "vs", "HT"));
+      } else if (st === "ft") {
+        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
+        else teams.append(el("span", "vs", "FT"));
+      } else {
+        teams.append(el("span", "kickoff-time", fmtKickoff(m.kickoff)));
+      }
+      teams.append(el("span", "t away", m.away));
+      card.append(teams);
+      const meta = el("div", "meta");
+      if (st === "live") {
+        const pill = el("span", "live-pill"); pill.append(el("i", "live-dot"), document.createTextNode("LIVE")); meta.append(pill);
+        if (m.minute != null) meta.append(el("span", "live-clock", m.minute + "'"));
+      } else if (st === "ht") {
+        const pill = el("span", "live-pill ht"); pill.append(el("i", "live-dot"), document.createTextNode("HT")); meta.append(pill);
+      } else if (st === "ft") {
+        meta.append(el("span", "ft-tag", "FT"));
+      } else {
+        meta.append(el("span", null, fmtKickoff(m.kickoff)));
+      }
+      const bell = el("button", "btn small notif-toggle", isSubscribed("match", m.id) ? "🔔" : "🔕");
+      bell.onclick = (e) => { e.stopPropagation(); openLiveSubDialog("match", m.id, m.home + " - " + m.away); };
+      meta.append(bell);
+      card.append(meta);
+      card.onclick = () => { S.liveReturnTab = "matches"; S.liveMatchId = m.id; switchTab("live"); };
+      screen.append(card);
+    }
   }
 }
 
@@ -807,11 +1437,16 @@ function matchCard(m) {
     // full time: FT takes the place of the time
     meta.append(el("span", "ft-tag", "FT"));
   } else {
-    meta.append(el("span", null, fmtTime(m.kickoff)));
+    meta.append(el("span", null, fmtKickoff(m.kickoff)));
   }
   if (m.locked && !m.result && !kind) meta.append(el("span", "badge", "مقفلة"));
   if (m.pick && m.pick.points != null) meta.append(el("span", m.pick.points > 0 ? "gold" : "muted", "نقاطك: " + m.pick.points));
   card.append(meta);
+  if (kind === "live" || kind === "ht") {
+    const watch = el("button", "btn primary lv-watch", "📺 مشاهدة");
+    watch.onclick = (e) => { e.stopPropagation(); S.liveReturnTab = "competitions"; S.liveMatchId = m.live_id || m.id; switchTab("live"); };
+    card.append(watch);
+  }
 
   // the double match, the crowd, the analyst and the two social buttons sit above the options
   if (m.double) card.append(el("div", "dbl-tag", "⚡ مباراة مضاعفة · نقاط هالمباراة ×2"));
@@ -1890,104 +2525,321 @@ async function loadWheel() {
   }
 }
 
-function openWheelDiamond() {
-  openSheet((card, close) => {
-    card.classList.add("wt-vip");
-    card.append(el("div", "wheel-title", "عجلة الماسة"));
-    card.append(el("div", "small muted", "لفة مجانية كل يوم · VIP · جوائز ماسية"));
+/* ---------- wheel visuals ----------
+   A real canvas wheel: metal rim with lit bulbs, a gloss shaded disc,
+   prize labels on the wedges, a sprung pointer that ticks on every peg,
+   and a friction spin that shows the result the Worker already picked. */
+const WHEEL_LOOK = {
+  free: {
+    seg: ["#0a2a58", "#1e78d6"], text: ["#eef8ff", "#ffffff"],
+    sep: "rgba(214,240,255,.85)", rim: ["#f4fcff", "#b6e3ff", "#4f9fe0", "#1b4d86"],
+    bulb: "#e6f7ff", glow: "90,185,255",
+    pointer: ["#f6fcff", "#a6dcff", "#2e6fa8"], hub: ["#f6fdff", "#9fdcff", "#2c76b8"], hubText: "#06203c", hubSub: "مجاناً",
+  },
+  pro: {
+    seg: ["#6a1522", "#1d0a0d"], text: ["#fff1cf", "#ffe2a8"],
+    sep: "rgba(255,224,150,.9)", rim: ["#fff8d6", "#f6cf6a", "#c1851f", "#6f4307"],
+    bulb: "#fff0b8", glow: "255,196,84",
+    pointer: ["#fff8dc", "#eab84a", "#7d4f0e"], hub: ["#fff9e2", "#edc661", "#9c6b1c"], hubText: "#2a1a04", hubSub: "PRO",
+  },
+  vip: {
+    seg: ["#edf4ff", "#121c36"], text: ["#0e1c36", "#eef5ff"],
+    sep: "rgba(255,255,255,.9)", rim: ["#ffffff", "#e2edfc", "#93a7c6", "#46566f"],
+    bulb: "#ffffff", glow: "178,208,255",
+    pointer: ["#ffffff", "#c9d8ef", "#7386a6"], hub: ["#ffffff", "#dfeafc", "#8fa3c2"], hubText: "#12203c", hubSub: "VIP",
+  },
+};
+const WHEEL_CONFETTI = {
+  free: ["#e0f2fe", "#7dd3fc", "#ffffff", "#38bdf8", "#a5f3fc"],
+  pro: ["#fff3c4", "#ffd86b", "#ffffff", "#e6bf4d", "#f8e3a0"],
+  vip: ["#ffffff", "#dbe8fa", "#c4b5fd", "#9cf7ec", "#bfe3ff"],
+};
 
-    const stage = el("div", "wd-stage");
-    const uid = "wd" + Math.random().toString(36).slice(2, 8);
-    stage.innerHTML = `
-<svg viewBox="0 0 1344 756" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <radialGradient id="${uid}-haloG" cx="50%" cy="50%" r="50%">
-      <stop offset="0" stop-color="#7dd3fc" stop-opacity=".45"/>
-      <stop offset=".55" stop-color="#38bdf8" stop-opacity=".12"/>
-      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="${uid}-silver" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffffff"/><stop offset=".35" stop-color="#cbd5e1"/>
-      <stop offset=".6" stop-color="#f8fafc"/><stop offset="1" stop-color="#64748b"/>
-    </linearGradient>
-    <filter id="${uid}-glow" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
-    <filter id="${uid}-glowStrong" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
-  </defs>
-  <circle class="wd-halo" cx="672" cy="378" r="372" fill="url(#${uid}-haloG)"/>
-  <g id="${uid}-ring" class="wd-ring">
-    <circle cx="672" cy="378" r="332" fill="none" stroke="url(#${uid}-silver)" stroke-width="5" opacity=".85"/>
-    <circle cx="672" cy="378" r="288" fill="none" stroke="url(#${uid}-silver)" stroke-width="3" opacity=".7"/>
-    <g id="${uid}-segs"></g>
-    <g id="${uid}-ticks"></g>
-    <g id="${uid}-sparks"></g>
-  </g>
-  <g filter="url(#${uid}-glow)">
-    <path d="M672 34 L658 6 Q672 -2 686 6 Z" fill="#f8fafc" stroke="#7dd3fc" stroke-width="1.5"/>
-    <circle cx="672" cy="12" r="5" fill="#fff"/>
-  </g>
-  <g transform="translate(672,378)">
-    <polygon points="0,-46 46,0 0,46 -46,0" fill="url(#${uid}-silver)" stroke="#7dd3fc" stroke-width="2" filter="url(#${uid}-glow)"/>
-    <polygon points="0,-28 28,0 0,28 -28,0" fill="#7dd3fc" opacity=".55"/>
-    <polygon points="0,-12 12,0 0,12 -12,0" fill="#fff" opacity=".9"/>
-  </g>
-</svg>`;
+let wheelAudio = null;
+function wheelTick(vol) {
+  try {
+    if (!wheelAudio) wheelAudio = new (window.AudioContext || window.webkitAudioContext)();
+    if (wheelAudio.state === "suspended") wheelAudio.resume();
+    const t0 = wheelAudio.currentTime;
+    const o = wheelAudio.createOscillator();
+    const gn = wheelAudio.createGain();
+    o.type = "triangle";
+    o.frequency.setValueAtTime(1250 + Math.random() * 260, t0);
+    o.frequency.exponentialRampToValueAtTime(430, t0 + 0.045);
+    gn.gain.setValueAtTime(Math.min(0.2, 0.04 + vol * 0.18), t0);
+    gn.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.075);
+    o.connect(gn).connect(wheelAudio.destination);
+    o.start(t0);
+    o.stop(t0 + 0.09);
+  } catch (e) { /* audio is a bonus, never a blocker */ }
+}
+
+function wheelBurstConfetti(tier) {
+  const colors = WHEEL_CONFETTI[tier] || WHEEL_CONFETTI.free;
+  for (let i = 0; i < 70; i++) {
+    const c = document.createElement("div");
+    c.className = "confetti";
+    c.style.left = Math.random() * 100 + "vw";
+    c.style.background = colors[i % colors.length];
+    c.style.setProperty("--dx", (Math.random() * 220 - 110) + "px");
+    c.style.animationDuration = (2.2 + Math.random() * 2.2) + "s";
+    c.style.animationDelay = Math.random() * 0.35 + "s";
+    c.style.zIndex = "45";
+    document.body.appendChild(c);
+    setTimeout(() => c.remove(), 5200);
+  }
+}
+
+function wheelCanvasView(stage, tier, prizes) {
+  const look = WHEEL_LOOK[tier] || WHEEL_LOOK.free;
+  const TAU = Math.PI * 2;
+  const SIZE = 600, CX = 300, CY = 314, R = 226, RIM = 268, RB = (R + RIM) / 2 - 1;
+  const seg = TAU / Math.max(1, prizes.length);
+  const cv = el("canvas", "lw-canvas");
+  cv.width = SIZE; cv.height = SIZE;
+  stage.append(cv);
+  const ctx = cv.getContext("2d");
+  const st = {
+    rot: Number(W.angle) || 0, spin: null, win: -1, lastK: null,
+    defl: 0, tickAt: -1e9, lastT: 0, t0: performance.now(),
+  };
+
+  const rg = (x0, y0, r0, x1, y1, r1, stops) => {
+    const g = ctx.createRadialGradient(x0, y0, r0, x1, y1, r1);
+    stops.forEach((s) => g.addColorStop(s[0], s[1]));
+    return g;
+  };
+  const lg = (x0, y0, x1, y1, stops) => {
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    stops.forEach((s) => g.addColorStop(s[0], s[1]));
+    return g;
+  };
+
+  function draw(now) {
+    const t = now - st.t0;
+    const spinning = !!st.spin;
+    ctx.clearRect(0, 0, SIZE, SIZE);
+
+    // glow behind the wheel
+    ctx.fillStyle = rg(CX, CY, R * 0.55, CX, CY, 302, [
+      [0, "rgba(" + look.glow + ",.30)"], [0.62, "rgba(" + look.glow + ",.15)"], [1, "rgba(" + look.glow + ",0)"],
+    ]);
+    ctx.fillRect(0, 0, SIZE, SIZE);
+
+    // soft ground shadow under the rim
+    ctx.save();
+    ctx.beginPath(); ctx.arc(CX, CY + 14, RIM - 2, 0, TAU);
+    ctx.fillStyle = "rgba(0,0,0,.55)";
+    ctx.shadowColor = "rgba(0,0,0,.8)"; ctx.shadowBlur = 34; ctx.shadowOffsetY = 16;
+    ctx.fill();
+    ctx.restore();
+
+    // rotating disc
+    ctx.save();
+    ctx.beginPath(); ctx.arc(CX, CY, R, 0, TAU); ctx.clip();
+    for (let i = 0; i < prizes.length; i++) {
+      const a0 = i * seg + st.rot, a1 = a0 + seg;
+      ctx.beginPath(); ctx.moveTo(CX, CY); ctx.arc(CX, CY, R + 1, a0, a1); ctx.closePath();
+      ctx.fillStyle = look.seg[i % look.seg.length];
+      ctx.fill();
+    }
+    // the winning wedge lights up in place
+    if (st.win >= 0) {
+      const a0 = st.win * seg + st.rot, a1 = a0 + seg;
+      const glowA = 0.13 + 0.11 * (0.5 + 0.5 * Math.sin(t * 0.007));
+      ctx.beginPath(); ctx.moveTo(CX, CY); ctx.arc(CX, CY, R + 1, a0, a1); ctx.closePath();
+      ctx.fillStyle = "rgba(255,255,255," + glowA.toFixed(3) + ")";
+      ctx.fill();
+    }
+    // glossy shading: light from the upper left, shade at the edges
+    ctx.fillStyle = rg(CX - R * 0.32, CY - R * 0.38, R * 0.05, CX, CY, R * 1.04, [
+      [0, "rgba(255,255,255,.34)"], [0.38, "rgba(255,255,255,.06)"],
+      [0.72, "rgba(0,0,0,.10)"], [1, "rgba(0,0,0,.46)"],
+    ]);
+    ctx.beginPath(); ctx.arc(CX, CY, R, 0, TAU); ctx.fill();
+
+    // wedge separators
+    ctx.strokeStyle = look.sep; ctx.lineWidth = 3;
+    for (let i = 0; i < prizes.length; i++) {
+      const a = i * seg + st.rot;
+      ctx.beginPath();
+      ctx.moveTo(CX + Math.cos(a) * R * 0.12, CY + Math.sin(a) * R * 0.12);
+      ctx.lineTo(CX + Math.cos(a) * R, CY + Math.sin(a) * R);
+      ctx.stroke();
+    }
+
+    // labels along the radius
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (let i = 0; i < prizes.length; i++) {
+      const a = i * seg + seg / 2 + st.rot;
+      ctx.save();
+      ctx.translate(CX, CY); ctx.rotate(a);
+      const midX = R * 0.62, maxW = R * 0.74;
+      let size = 30;
+      for (;;) {
+        ctx.font = '900 ' + size + 'px "Cairo","Noto Naskh Arabic",system-ui,sans-serif';
+        if (ctx.measureText(prizes[i].label).width <= maxW || size <= 13) break;
+        size -= 1;
+      }
+      ctx.shadowColor = "rgba(0,0,0,.55)"; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+      ctx.fillStyle = look.text[i % look.text.length];
+      ctx.fillText(prizes[i].label, midX, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // metal rim
+    ctx.save();
+    ctx.lineWidth = RIM - R + 2;
+    ctx.strokeStyle = lg(CX - RIM, CY - RIM, CX + RIM, CY + RIM, look.rim.map((c, i) => [i / (look.rim.length - 1), c]));
+    ctx.beginPath(); ctx.arc(CX, CY, (R + RIM) / 2, 0, TAU); ctx.stroke();
+    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(0,0,0,.55)";
+    ctx.beginPath(); ctx.arc(CX, CY, R + 1, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.arc(CX, CY, RIM - 1, 0, TAU); ctx.stroke();
+    ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.6)";
+    ctx.beginPath(); ctx.arc(CX, CY, (R + RIM) / 2 + 8, -Math.PI * 0.96, -Math.PI * 0.58); ctx.stroke();
+    ctx.strokeStyle = "rgba(255,255,255,.22)";
+    ctx.beginPath(); ctx.arc(CX, CY, (R + RIM) / 2 - 9, -Math.PI * 0.94, -Math.PI * 0.6); ctx.stroke();
+    ctx.restore();
+
+    // bulbs on the rim, in a running chase
+    const NB = 24, bulbSpeed = spinning ? 0.014 : 0.0035;
+    for (let i = 0; i < NB; i++) {
+      const a = (i / NB) * TAU - Math.PI / 2;
+      const x = CX + Math.cos(a) * RB, y = CY + Math.sin(a) * RB;
+      const v = 0.5 + 0.5 * Math.cos((i / NB) * TAU * 5 - t * bulbSpeed);
+      ctx.save();
+      ctx.globalAlpha = 0.35 + 0.65 * v;
+      ctx.shadowColor = look.bulb; ctx.shadowBlur = 16;
+      ctx.fillStyle = look.bulb;
+      ctx.beginPath(); ctx.arc(x, y, 5.2, 0, TAU); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "rgba(255,255,255,.95)";
+      ctx.beginPath(); ctx.arc(x - 1.2, y - 1.4, 2.1, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+
+    // hub
+    const HR = 52;
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,.6)"; ctx.shadowBlur = 14; ctx.shadowOffsetY = 4;
+    ctx.fillStyle = rg(CX - 16, CY - 20, 4, CX, CY, HR, [[0, look.hub[0]], [0.45, look.hub[1]], [1, look.hub[2]]]);
+    ctx.beginPath(); ctx.arc(CX, CY, HR, 0, TAU); ctx.fill();
+    ctx.restore();
+    ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,.5)";
+    ctx.beginPath(); ctx.arc(CX, CY, HR - 1, 0, TAU); ctx.stroke();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,.55)";
+    ctx.beginPath(); ctx.arc(CX, CY, HR - 7, 0, TAU); ctx.stroke();
+    ctx.fillStyle = look.hubText; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = '900 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText("ZINGO", CX, CY - 8);
+    ctx.font = '800 13px "Cairo", system-ui, sans-serif';
+    ctx.fillText(look.hubSub, CX, CY + 11);
+
+    // sprung pointer at the top
+    const py = 30, tipY = CY - R + 16, L = tipY - py;
+    ctx.save();
+    ctx.translate(CX, py); ctx.rotate(st.defl);
+    ctx.shadowColor = "rgba(0,0,0,.6)"; ctx.shadowBlur = 12; ctx.shadowOffsetY = 5;
+    ctx.beginPath();
+    ctx.moveTo(0, L);
+    ctx.lineTo(15, 18);
+    ctx.lineTo(15, 4);
+    ctx.arc(0, 4, 15, 0, Math.PI, true);
+    ctx.lineTo(-15, 18);
+    ctx.closePath();
+    ctx.fillStyle = lg(0, -12, 0, L, look.pointer.map((c, i) => [i / (look.pointer.length - 1), c]));
+    ctx.fill();
+    ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
+    ctx.lineWidth = 2.4; ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,.5)";
+    ctx.beginPath(); ctx.moveTo(-4, 10); ctx.lineTo(0, L - 18); ctx.lineTo(4, 10); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = rg(-4, 0, 1, 0, 6, 8, [[0, "#ffffff"], [1, "rgba(120,140,170,.9)"]]);
+    ctx.beginPath(); ctx.arc(0, 5, 7, 0, TAU); ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(0,0,0,.4)"; ctx.stroke();
+    ctx.restore();
+  }
+
+  function frame(now) {
+    if (!cv.isConnected) return;
+    const dt = Math.min(64, now - (st.lastT || now));
+    st.lastT = now;
+    if (st.spin) {
+      const sp = st.spin;
+      const p = Math.min(1, (now - sp.start) / sp.dur);
+      const e = 1 - Math.pow(1 - p, 5);
+      st.rot = sp.from + (sp.to - sp.from) * e;
+      const k = Math.floor((-Math.PI / 2 - st.rot) / seg);
+      if (st.lastK !== null && k !== st.lastK) {
+        const omega = Math.abs((sp.to - sp.from) * 5 * Math.pow(1 - p, 4)) / (sp.dur / 1000);
+        if (now - st.tickAt > 22) {
+          st.tickAt = now;
+          st.defl = -Math.min(0.26, 0.09 + omega * 0.007);
+          wheelTick(Math.min(1, omega / 22));
+        }
+      }
+      st.lastK = k;
+      if (p >= 1) {
+        const done = sp.done;
+        st.rot = sp.to; st.win = sp.idx; st.spin = null; W.angle = st.rot;
+        st.defl = -0.12;
+        if (done) done();
+      }
+    } else if (st.defl) {
+      st.defl *= Math.exp(-dt * 0.02);
+      if (Math.abs(st.defl) < 0.0015) st.defl = 0;
+    }
+    draw(now);
+    requestAnimationFrame(frame);
+  }
+
+  draw(st.t0);
+  requestAnimationFrame(frame);
+
+  return {
+    spinTo(idx, done) {
+      const from = st.rot;
+      const local = (idx + 0.2 + Math.random() * 0.6) * seg;
+      let to = -Math.PI / 2 - local;
+      const turns = 7 + Math.floor(Math.random() * 2);
+      const delta = ((to - from) % TAU + TAU) % TAU;
+      to = from + turns * TAU + delta;
+      st.win = -1;
+      st.lastK = Math.floor((-Math.PI / 2 - st.rot) / seg);
+      st.spin = { from, to, start: performance.now(), dur: 5400 + Math.random() * 600, idx, done };
+    },
+  };
+}
+
+function openWheel() {
+  const tier = S.tier || "free";
+  const vip = tier === "vip";
+  openSheet((card, close) => {
+    card.classList.add("wt-" + tier, "lw-sheet");
+    card.append(el("div", "wheel-title", vip ? "عجلة الماسة" : "عجلة الحظ"));
+    card.append(el("div", "small muted", vip ? "لفة مجانية كل يوم · VIP · جوائز ماسية" : "لفة مجانية كل يوم · اللفات يلي ما استعملتها بتتجمع"));
+
+    const stage = el("div", "lw-stage lw-" + tier);
+    stage.append(el("div", "lw-aura"));
     card.append(stage);
 
-    const NS = "http://www.w3.org/2000/svg";
-    const CX = 672, CY = 378, RO = 332, RI = 288, RT = 310;
-    const prizes = W.prizes.length ? W.prizes : [{ key: "none", label: "حظ أوفر", w: 1 }];
-    const n = prizes.length;
-    const seg = 360 / n;
-    const FILLS = ["#7dd3fc", "#e0f2fe", "#38bdf8", "#bae6fd", "#a5f3fc", "#c4b5fd"];
-    const ring = stage.querySelector("#" + uid + "-ring");
-    const segsG = stage.querySelector("#" + uid + "-segs");
-    const ticksG = stage.querySelector("#" + uid + "-ticks");
-    const sparksG = stage.querySelector("#" + uid + "-sparks");
-    const pt = (r, deg) => { const a = (deg - 90) * Math.PI / 180; return [CX + r * Math.cos(a), CY + r * Math.sin(a)]; };
-    const elsvg = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; };
-
-    prizes.forEach((p, i) => {
-      const a0 = i * seg, a1 = (i + 1) * seg, large = seg > 180 ? 1 : 0;
-      const [x0, y0] = pt(RO, a0), [x1, y1] = pt(RO, a1), [x2, y2] = pt(RI, a1), [x3, y3] = pt(RI, a0);
-      const path = elsvg("path", {
-        d: `M${x0} ${y0} A${RO} ${RO} 0 ${large} 1 ${x1} ${y1} L${x2} ${y2} A${RI} ${RI} 0 ${large} 0 ${x3} ${y3} Z`,
-        class: "wd-seg", fill: FILLS[i % FILLS.length], "fill-opacity": ".32", stroke: "#fff", "stroke-opacity": ".7", "stroke-width": "1.5", "data-i": i
-      }, segsG);
-      const [tx0, ty0] = pt(RT, a0 + 4), [tx1, ty1] = pt(RT, a1 - 4);
-      const pid = uid + "-tp" + i;
-      const defs = stage.querySelector("defs");
-      elsvg("path", { id: pid, d: `M${tx0} ${ty0} A${RT} ${RT} 0 0 1 ${tx1} ${ty1}`, fill: "none" }, defs);
-      const t = document.createElementNS(NS, "text"); t.setAttribute("class", "wd-txt"); t.setAttribute("data-i", i);
-      const tp = document.createElementNS(NS, "textPath");
-      tp.setAttribute("href", "#" + pid); tp.setAttribute("startOffset", "50%"); tp.setAttribute("text-anchor", "middle");
-      tp.textContent = p.label; t.appendChild(tp); segsG.appendChild(t);
-    });
-
-    for (let i = 0; i < 48; i++) {
-      const [x, y] = pt(RO + 8, i * 7.5);
-      elsvg("circle", { cx: x, cy: y, r: i % 4 === 0 ? 3.2 : 1.6, fill: "#fff", opacity: i % 4 === 0 ? 1 : .6, filter: `url(#${uid}-glow)` }, ticksG);
-    }
-    for (let i = 0; i < 14; i++) {
-      const ang = Math.random() * 360, r = RO + 22 + Math.random() * 40;
-      const [x, y] = pt(r, ang);
-      elsvg("path", {
-        d: `M${x} ${y - 7} L${x + 2} ${y - 2} L${x + 7} ${y} L${x + 2} ${y + 2} L${x} ${y + 7} L${x - 2} ${y + 2} L${x - 7} ${y} L${x - 2} ${y - 2} Z`,
-        fill: "#fff", class: "wd-spark", style: `animation-delay:${(Math.random() * 2).toFixed(2)}s`, filter: `url(#${uid}-glow)`
-      }, sparksG);
-    }
-
-    const prizeEl = el("div", "wd-prize", "");
+    const prizeEl = el("div", "lw-prize", "");
     card.append(prizeEl);
+
     const res = el("div", "wheel-res", W.spins > 0 ? "عندك " + W.spins + (W.spins > 1 ? " لفات" : " لفة") : "اللفة الجاية بعد " + wheelLeft());
     card.append(res);
+
     const btn = el("button", "btn primary", W.spins > 0 ? "لِف العجلة" : "اللفة الجاية بعد " + wheelLeft());
     btn.disabled = W.spins < 1;
     card.append(btn);
+
+    const later = el("button", "btn", "سكّر");
+    later.onclick = close;
+    card.append(later);
     card.append(el("p", "small muted", "الجوائز ميزات وشكل بس — ولا وحدة بتضيف نقاط أو بتغيّر ترتيب المسابقة."));
+
+    const prizes = W.prizes.length ? W.prizes : [{ key: "none", label: "حظ أوفر", w: 1 }];
+    const view = wheelCanvasView(stage, tier, prizes);
 
     const tick = setInterval(() => {
       if (!document.body.contains(card)) { clearInterval(tick); return; }
@@ -1996,176 +2848,38 @@ function openWheelDiamond() {
       btn.textContent = "اللفة الجاية بعد " + wheelLeft();
     }, 1000);
 
-    let rot = W.angle || 0;
     btn.onclick = async () => {
       if (W.busy || W.spins < 1) return;
       W.busy = true;
       btn.disabled = true;
       prizeEl.classList.remove("show");
-      segsG.querySelectorAll(".wd-seg").forEach((s) => s.classList.remove("win", "dim"));
-      segsG.querySelectorAll(".wd-txt").forEach((s) => s.classList.remove("win"));
+      prizeEl.textContent = "";
+      res.classList.remove("win");
       try {
-        const d = await api.wheelSpin(S.tier || "free");
+        const d = await api.wheelSpin(tier);
         W.spins = Number(d.spins) || 0;
         W.next_at = Number(d.next_at) || 0;
         paintFab();
         let idx = prizes.findIndex((p) => p.key === d.prize.key);
         if (idx < 0) idx = 0;
-        const cur = rot % 360;
-        rot += 360 * 5 + (360 - (idx * seg + seg / 2)) - cur;
-        W.angle = rot;
-        ring.style.transform = `rotate(${rot}deg)`;
-        setTimeout(() => {
-          clearInterval(tick);
-          segsG.querySelectorAll(".wd-seg").forEach((s) => {
-            if (+s.dataset.i === idx) s.classList.add("win"); else s.classList.add("dim");
-          });
-          segsG.querySelectorAll(".wd-txt").forEach((s) => { if (+s.dataset.i === idx) s.classList.add("win"); });
-          prizeEl.textContent = d.prize.key === "none" ? "حظ أوفر — جرّب اللفة الجاية" : "🎉 ربحت: " + d.prize.label;
+        res.textContent = "العجلة عم تدور…";
+        btn.textContent = "العجلة عم تدور…";
+        view.spinTo(idx, () => {
+          const won = d.prize.key !== "none";
+          prizeEl.textContent = won ? "🎉 ربحت: " + d.prize.label : "حظ أوفر — جرّب اللفة الجاية";
           prizeEl.classList.add("show");
-          const colors = ["#e0f2fe", "#7dd3fc", "#fff", "#c4b5fd", "#38bdf8"];
-          for (let i = 0; i < 60; i++) {
-            const c = document.createElement("div"); c.className = "confetti";
-            c.style.left = Math.random() * 100 + "vw"; c.style.background = colors[i % colors.length];
-            c.style.setProperty("--dx", (Math.random() * 200 - 100) + "px");
-            c.style.animationDuration = (2 + Math.random() * 2) + "s"; c.style.animationDelay = Math.random() * .4 + "s";
-            document.body.appendChild(c); setTimeout(() => c.remove(), 4600);
-          }
-          res.textContent = d.prize.key === "none" ? "حظ أوفر" : "مبروك! " + d.prize.label;
-          res.classList.add("win");
+          res.textContent = W.spins > 0 ? "عندك " + W.spins + (W.spins > 1 ? " لفات" : " لفة") : "اللفة الجاية بعد " + wheelLeft();
+          if (won) wheelBurstConfetti(tier);
           btn.textContent = W.spins > 0 ? "لِف مرة تانية (" + W.spins + ")" : "اللفة الجاية بعد " + wheelLeft();
           btn.disabled = W.spins < 1;
           W.busy = false;
-        }, 5100);
+        });
       } catch (e) {
         W.busy = false;
         btn.disabled = W.spins < 1;
-        toast("تعذّر اللف");
-      }
-    };
-  });
-}
-
-function openWheel() {
-  const tier = S.tier || "free";
-  if (tier === "vip") { openWheelDiamond(); return; }
-  const cols = wheelCols();
-  openSheet((card, close) => {
-    card.classList.add("wt-" + tier);
-    card.append(el("div", "wheel-title", "عجلة الحظ"));
-    card.append(el("div", "small muted", "لفة مجانية كل يوم · اللفات يلي ما استعملتها بتتجمع"));
-
-    const stage = el("div", "wheel-stage wt-" + tier);
-    const aura = el("div", "wheel-aura");
-    stage.append(aura);
-    stage.append(el("div", "wheel-beam"));
-    const rim = el("div", "wheel-rim");
-    stage.append(rim);
-    const wrap = el("div", "wheel-wrap");
-    const disk = el("div", "wheel-disk");
-    disk.style.background = wheelBg();
-    disk.style.transform = "rotate(" + W.angle + "deg)";
-    const particles = el("div", "wheel-particles");
-    const sparkCols = [cols[0], cols[1], cols[2], cols[0], cols[1], cols[2], cols[3]];
-    const sparks = [
-      { t: "14%", l: "18%", dx: "20px", dy: "-28px", d: "0s" },
-      { t: "26%", l: "74%", dx: "-16px", dy: "-24px", d: ".4s" },
-      { t: "58%", l: "14%", dx: "24px", dy: "18px", d: ".8s" },
-      { t: "78%", l: "72%", dx: "-20px", dy: "16px", d: "1.2s" },
-      { t: "42%", l: "46%", dx: "12px", dy: "-32px", d: "1.6s" },
-      { t: "50%", l: "54%", dx: "-10px", dy: "26px", d: "2.0s" },
-    ];
-    sparks.forEach((s, i) => {
-      const sp = el("i");
-      sp.style.top = s.t; sp.style.left = s.l;
-      sp.style.setProperty("--dx", s.dx); sp.style.setProperty("--dy", s.dy);
-      sp.style.animationDelay = s.d;
-      sp.style.color = sparkCols[i % sparkCols.length];
-      particles.append(sp);
-    });
-    disk.append(particles);
-    wrap.append(disk);
-    stage.append(wrap);
-    stage.append(el("div", "wheel-pin"));
-    const hub = el("div", "wheel-hub");
-    hub.style.background = "radial-gradient(circle at 34% 28%, #fff, " + cols[0] + " 58%, " + cols[3] + ")";
-    hub.innerHTML = "لف<br><small>" + (tier === "pro" ? "PRO" : tier === "vip" ? "VIP" : "مجاناً") + "</small>";
-    stage.append(hub);
-    // prize labels on segments
-    const n = W.prizes.length || 1;
-    W.prizes.forEach((p, i) => {
-      const a = ((i + 0.5) / n) * 360;
-      const lbl = el("div", "wheel-seglabel", p.label);
-      lbl.style.transform = "rotate(" + a + "deg) translateY(-92px) rotate(" + (-a) + "deg)";
-      lbl.style.color = wheelFg(i);
-      stage.append(lbl);
-    });
-    card.append(stage);
-
-    const res = el("div", "wheel-res", W.spins > 0 ? "عندك " + W.spins + (W.spins > 1 ? " لفات" : " لفة") : "اللفة الجاية بعد " + wheelLeft());
-    card.append(res);
-
-    const btn = el("button", "btn primary", W.spins > 0 ? "لِف العجلة" : "اللفة الجاية بعد " + wheelLeft());
-    btn.disabled = W.spins < 1;
-    card.append(btn);
-
-    if (W.prizes.length) {
-      const leg = el("div", "wheel-legend");
-      W.prizes.forEach((p, i) => {
-        const row = el("div", "wl-row");
-        const dot = el("i", "wl-dot");
-        dot.style.background = cols[i % cols.length];
-        row.append(dot, el("span", "wl-n", p.label));
-        leg.append(row);
-      });
-      card.append(leg);
-    }
-    card.append(el("p", "small muted", "الجوائز ميزات وشكل بس — ولا وحدة بتضيف نقاط أو بتغيّر ترتيب المسابقة."));
-
-    const tick = setInterval(() => {
-      if (!document.body.contains(card)) { clearInterval(tick); return; }
-      if (W.busy || W.spins > 0) return;
-      res.textContent = "اللفة الجاية بعد " + wheelLeft();
-      btn.textContent = "اللفة الجاية بعد " + wheelLeft();
-    }, 1000);
-
-    btn.onclick = async () => {
-      if (W.busy || W.spins < 1) return;
-      W.busy = true;
-      btn.disabled = true;
-      try {
-        const d = await api.wheelSpin(S.tier || "free");
-        W.spins = Number(d.spins) || 0;
-        W.next_at = Number(d.next_at) || 0;
-        paintFab();
-        const tot = W.prizes.length || 1;
-        let idx = W.prizes.findIndex((p) => p.key === d.prize.key);
-        if (idx < 0) idx = 0;
-        const acc2 = idx;
-        const width = 1;
-        const center = ((acc2 + width / 2) / tot) * 360;
-        const delta = (360 - ((W.angle + center) % 360)) % 360;
-        W.angle += 6 * 360 + delta;
-        disk.style.transform = "rotate(" + W.angle + "deg)";
-        setTimeout(() => {
-          clearInterval(tick);
-          res.textContent = d.prize.key === "none" ? "حظ أوفر — جرّب اللفة الجاية" : "مبروك! " + d.prize.label;
-          res.classList.add("win");
-          btn.textContent = W.spins > 0 ? "لِف مرة تانية (" + W.spins + ")" : "اللفة الجاية بعد " + wheelLeft();
-          btn.disabled = W.spins < 1;
-        }, 3300);
-      } catch (e) {
         toast(errorText(e));
-        btn.disabled = W.spins < 1;
-      } finally {
-        W.busy = false;
-        btn.disabled = W.spins < 1;
       }
     };
-
-    const later = el("button", "btn", "سكّر");
-    later.onclick = close;
-    card.append(later);
   });
 }
 fab.onclick = openWheel;
@@ -2427,15 +3141,15 @@ const NOTIF_GO = {
   league: { tab: "ranking" },
   sub: { tab: "me" },
   wheel: { tab: "me" },
-  lock: { tab: "matches" },
-  double: { tab: "matches" },
-  duel: { tab: "matches" },
+  lock: { tab: "competitions" },
+  double: { tab: "competitions" },
+  duel: { tab: "competitions" },
 };
 async function switchTab(tab, focus) {
   if (tab === "champions") { tab = "ranking"; S.rankView = "champions"; }
   if (!tab) return;
   const prevTab = S.tab;
-  const TAB_ORDER = { ranking: 0, challenge: 1, matches: 2, live: 3, me: 4 };
+  const TAB_ORDER = { ranking: 0, challenge: 1, competitions: 2, matches: 3, me: 4 };
   const dir = (TAB_ORDER[tab] ?? 1) >= (TAB_ORDER[prevTab] ?? 1) ? 1 : -1;
   document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab));
   S.tab = tab;
@@ -2452,7 +3166,9 @@ async function switchTab(tab, focus) {
         api.settings().then((d) => { S.settings = d; }).catch(() => {}),
         api.duels().then((d) => { S.duels = d.duels || []; }).catch(() => {}),
       ]).then(() => { render(); })
-    : (tab === "challenge" || tab === "live") ? Promise.resolve() : refresh(true);
+    : (tab === "challenge" || tab === "live") ? Promise.resolve()
+    : (tab === "matches") ? Promise.allSettled([loadTodayMatches(), loadLiveSubs()])
+    : refresh(true);
   setTimeout(() => { if (screen) screen.classList.remove("tab-switching"); }, 160);
   if (focus) {
     const t = document.querySelector(focus);
@@ -2462,7 +3178,7 @@ async function switchTab(tab, focus) {
 async function openNotif(n, close) {
   close();
   if (n.kind === "duel") { openDuelFromNotif(n); return; }
-  const go = NOTIF_GO[n.kind] || { tab: "matches" };
+  const go = NOTIF_GO[n.kind] || { tab: "competitions" };
   await switchTab(go.tab, go.focus);
 }
 function openNotifs() {

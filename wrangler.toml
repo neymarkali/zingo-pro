@@ -4,7 +4,7 @@ compatibility_date = "2026-09-14"
 
 # every 10 minutes: pull the finished scores and score the picks, no admin click needed
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["*/30 * * * *"]
 
 # PRO and VIP are open for subscribers.
 [vars]
