@@ -929,13 +929,28 @@ function lpApply(c, d) {
   }
   if (c.first) { c.first = false; c.hg = c.target.hg; c.ag = c.target.ag; lpPaintScore(c, false); }
   lpUpdatePickRow(c);
-  for (const ev of d.events || []) {
+  const events = d.events || [];
+  lpPaintStats(c, events);
+  for (const ev of events) {
     if (!ev || !ev.id || c.seen.has(ev.id)) continue;
     c.seen.add(ev.id);
     lpAddEventRow(c, ev);
     c.queue.push(ev);
   }
   lpPump(c);
+}
+function lpPaintStats(c, events) {
+  const v = c.els.statVals;
+  if (!v) return;
+  for (const key of ["goal", "card", "corner"]) {
+    let h = 0, a = 0;
+    for (const e of events) {
+      if (!e || e.type !== key) continue;
+      if (e.side === "home") h++; else if (e.side === "away") a++;
+    }
+    v[key].h.textContent = String(h);
+    v[key].a.textContent = String(a);
+  }
 }
 async function lpPoll(c) {
   if (!c.active) return;
@@ -1051,15 +1066,26 @@ function startLivePitchScreen(wrap, matchId) {
   const pickState = el("span", "lp-pick-state", "");
   pickRow.append(pickMine, pickState);
 
+  // match stats (goals, cards, corners for each team) right above the pitch
+  const statsEl = el("section", "lp-stats");
+  const statVals = {};
+  for (const [key, label] of [["goal", "⚽ أهداف"], ["card", "🟨 بطاقات"], ["corner", "🚩 ركنيات"]]) {
+    const row = el("div", "lp-stat-row");
+    const h = el("b", "lp-stat-n home", "0"), a = el("b", "lp-stat-n away", "0");
+    statVals[key] = { h, a };
+    row.append(h, el("span", "lp-stat-label", label), a);
+    statsEl.append(row);
+  }
+
   const eventsEl = el("section", "lp-events");
   eventsEl.append(el("p", "lp-empty", "الأحداث بتنعرض هون بالترتيب الزمني."));
-  content.append(sb, pitchWrap, pickRow, eventsEl);
+  content.append(sb, statsEl, pitchWrap, pickRow, eventsEl);
 
   const c = {
     active: true, matchId: Number(matchId), seq: 0, first: true, hg: 0, ag: 0, target: { hg: 0, ag: 0 },
     homeName: "", awayName: "", x: LP_CX, y: LP_CY, trail: [], busy: false, queue: [], playing: false, seen: new Set(), offline: false,
     els: {
-      wrap, content, homeName, awayName, scoreEl, minuteEl, statusEl, banner, pitchWrap, eventsEl, liveTag, pickRow,
+      wrap, content, homeName, awayName, scoreEl, minuteEl, statusEl, banner, pitchWrap, eventsEl, liveTag, pickRow, statVals,
       pickTxt: pickMine.querySelector(".lp-pick-txt"), pickState,
       ball: pitchWrap.querySelector("#lp-ball"), ring: pitchWrap.querySelector("#lp-ring"), trailG: pitchWrap.querySelector("#lp-trail"),
       offlineEl: null,
@@ -1360,15 +1386,10 @@ function renderTodayMatches(screen) {
       const teams = el("div", "teams");
       teams.append(el("span", "t home", m.home));
       const st = m.status || "upcoming";
-      if (st === "live") {
-        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
-        else teams.append(el("span", "vs live", "LIVE"));
-      } else if (st === "ht") {
-        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
-        else teams.append(el("span", "vs", "HT"));
-      } else if (st === "ft") {
-        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
-        else teams.append(el("span", "vs", "FT"));
+      // live, half time and finished matches always show the score, never the kickoff time
+      if (st === "live" || st === "ht" || st === "ft") {
+        const sc = m.score || {};
+        teams.append(el("span", "score", (sc.hg != null ? sc.hg : 0) + " - " + (sc.ag != null ? sc.ag : 0)));
       } else {
         teams.append(el("span", "kickoff-time", fmtKickoff(m.kickoff)));
       }
