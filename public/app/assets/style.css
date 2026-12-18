@@ -1759,6 +1759,7 @@ html[data-tier="vip"] .round.round-hero { background:radial-gradient(36% 150% at
   20% { box-shadow: 0 0 60px 8px rgba(246,199,80,.45), inset 0 0 0 3px rgba(246,199,80,.9); }
   100% { box-shadow: 0 0 0 0 rgba(246,199,80,0), inset 0 0 0 0 rgba(246,199,80,0); }
 }
+.lp-pitch-canvas { width: 100%; height: auto; aspect-ratio: 113 / 76; display: block; border-radius: 14px; touch-action: manipulation; }
 .lp-pitch { width: 100%; height: auto; display: block; border-radius: 14px; }
 .lp-ring { transform-box: fill-box; transform-origin: center; opacity: 0; }
 .lp-ring.pulse { animation: lpRing .75s ease-out; }
@@ -1769,6 +1770,7 @@ html[data-tier="vip"] .round.round-hero { background:radial-gradient(36% 150% at
 .lp-banner.danger { background: #ff9b57; color: #2a1206; border-color: transparent; }
 .lp-banner.var { background: #123b63; color: #6ec3ff; border-color: rgba(110,195,255,.4); }
 .lp-banner.card { background: #3a2f10; color: #ffd166; border-color: rgba(255,209,102,.35); }
+.lp-banner.corner { background: #12324a; color: #8fd4ff; border-color: rgba(143,212,255,.4); }
 @keyframes lpBannerIn { 0% { opacity: 0; transform: translate(-50%, -8px) scale(.85); } 100% { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 .lp-pickrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: #0e1828; border-radius: 16px; padding: 11px 14px; font-size: 13.5px; border: 1px solid rgba(238,242,250,.05); }
 .lp-pick-mine { display: inline-flex; align-items: center; gap: 6px; }
