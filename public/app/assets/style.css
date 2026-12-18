@@ -1829,3 +1829,58 @@ html[data-tier="vip"] .round.round-hero { background:radial-gradient(36% 150% at
 .sub-num { font-size: 16px; font-weight: 900; direction: ltr; text-align: center; letter-spacing: 0.5px; color: #fff; padding: 6px; border-radius: 10px; background: rgba(246,199,80,0.14); }
 .sub-code { font-size: 20px; font-weight: 900; direction: ltr; text-align: center; letter-spacing: 2px; color: var(--gold); padding: 8px; border-radius: 10px; background: rgba(246,199,80,0.12); border: 1px dashed color-mix(in srgb, var(--gold) 55%, transparent); }
 .sub-txn { width: 100%; padding: 11px 12px; border-radius: 12px; font-family: inherit; font-size: 15px; text-align: center; background: rgba(255,255,255,0.06); border: 1px solid var(--line); color: var(--text); }
+
+/* ---------- today matches: red «مباشر» filter + fold all leagues ---------- */
+.today-bar {
+  position: sticky; top: 6px; z-index: 6;
+  display: flex; align-items: center; gap: 8px;
+  margin: 2px 0 10px; padding: 6px; border-radius: 16px;
+  background: rgba(9, 14, 26, 0.88);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 30px -22px #000;
+}
+.live-filter {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 10px 14px; border-radius: 12px;
+  border: 1px solid rgba(255, 70, 70, 0.55);
+  background: linear-gradient(180deg, rgba(255, 59, 59, 0.18), rgba(120, 16, 24, 0.22));
+  color: #ffd9d9; font-weight: 900; font-size: 15px; cursor: pointer;
+  position: relative; overflow: hidden;
+  text-shadow: 0 0 10px rgba(255, 60, 60, 0.55);
+  animation: liveBtnGlow 1.8s ease-in-out infinite;
+}
+.live-filter .live-dot { width: 9px; height: 9px; }
+.live-filter::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.22) 50%, transparent 70%);
+  transform: translateX(-120%);
+  animation: liveBtnSheen 2.6s ease-in-out infinite;
+}
+.live-filter.on {
+  background: linear-gradient(180deg, #ff4d4d, #b3121f);
+  border-color: #ff8a8a; color: #fff;
+  animation-duration: 0.9s;
+  box-shadow: 0 0 22px rgba(255, 50, 50, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.live-filter.on .live-dot { background: #fff; animation: liveDotWhite 0.9s ease-in-out infinite; }
+.live-count {
+  min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35); color: #fff;
+  font-size: 12px; font-weight: 900; display: inline-grid; place-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.live-filter.on .live-count { background: rgba(255, 255, 255, 0.25); }
+.fold-all { flex: none; white-space: nowrap; padding: 10px 12px; border-radius: 12px; font-weight: 800; font-size: 13px; }
+@keyframes liveBtnGlow {
+  0%, 100% { box-shadow: 0 0 14px rgba(255, 50, 50, 0.25); }
+  50% { box-shadow: 0 0 0 4px rgba(255, 50, 50, 0.10), 0 0 22px rgba(255, 50, 50, 0.5); }
+}
+@keyframes liveBtnSheen {
+  0%, 55% { transform: translateX(-120%); }
+  100% { transform: translateX(120%); }
+}
+@keyframes liveDotWhite {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.7); }
+  50% { opacity: 0.5; box-shadow: 0 0 0 5px rgba(255, 255, 255, 0); }
+}

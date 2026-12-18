@@ -35,6 +35,7 @@ const S = {
   todayMatches: null,   // { leagues: [...] } from /live/today
   liveSubs: [],          // [{type,id,events}] notification subscriptions
   todayOpen: {},        // league id -> bool collapsed state
+  todayOnlyLive: false, // «مباشر» filter: hide every match that is not in play
   liveReturnTab: "matches",
 };
 
@@ -1279,7 +1280,37 @@ function renderTodayMatches(screen) {
     screen.append(btn);
     return;
   }
-  for (const lg of leagues) {
+  // live-only filter («مباشر») hides everything that is not in play right now
+  const isLiveNow = (m) => { const st = m.status || "upcoming"; return st === "live" || st === "ht"; };
+  const liveCount = leagues.reduce((n, lg) => n + (lg.matches || []).filter(isLiveNow).length, 0);
+  const shown = S.todayOnlyLive
+    ? leagues.map((lg) => ({ ...lg, matches: (lg.matches || []).filter(isLiveNow) })).filter((lg) => lg.matches.length)
+    : leagues;
+
+  // sticky control bar: red pulsing «مباشر» filter + fold/unfold every league at once
+  const bar = el("div", "today-bar");
+  const liveBtn = el("button", "live-filter" + (S.todayOnlyLive ? " on" : ""));
+  liveBtn.type = "button";
+  liveBtn.setAttribute("aria-pressed", S.todayOnlyLive ? "true" : "false");
+  liveBtn.append(el("i", "live-dot"), document.createTextNode("مباشر"));
+  if (liveCount) liveBtn.append(el("span", "live-count", String(liveCount)));
+  liveBtn.onclick = () => { S.todayOnlyLive = !S.todayOnlyLive; render(); };
+  const allClosed = shown.length > 0 && shown.every((lg) => S.todayOpen[lg.id] === false);
+  const foldBtn = el("button", "btn small fold-all", allClosed ? "▸ فتح الكل" : "▾ طيّ الكل");
+  foldBtn.type = "button";
+  foldBtn.setAttribute("aria-label", allClosed ? "فتح كل الدوريات" : "طيّ كل الدوريات");
+  foldBtn.onclick = () => {
+    const close = !allClosed;
+    for (const lg of shown) S.todayOpen[lg.id] = !close;
+    render();
+  };
+  bar.append(liveBtn, foldBtn);
+  screen.append(bar);
+
+  if (S.todayOnlyLive && !shown.length) {
+    screen.append(el("p", "muted", "ما في مباريات مباشرة هلق — اضغط «مباشر» مرة تانية لترجع تشوف كل المباريات."));
+  }
+  for (const lg of shown) {
     const open = S.todayOpen[lg.id] !== false;
     const headRow = el("div", "league-head");
     const head = el("button", "league-toggle", (open ? "▾ " : "▸ ") + (lg.name_ar || lg.name || "دوري"));
