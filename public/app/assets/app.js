@@ -2448,25 +2448,111 @@ function openSheet(build) {
 }
 
 function showSubscribe(tier) {
-  const label = tierName(tier);
+  const t = tier === "vip" ? "vip" : "pro";
+  const label = tierName(t);
   openSheet((card, close) => {
-    card.append(el("div", "logo big", "ZINGO " + label));
-    card.append(el("p", "muted", "عذراً، لست مشتركاً بـ " + label + " — هالمسابقة للمشتركين بس."));
-    const perks = tier === "vip"
-      ? ["جولة VIP كل أسبوع", "كل مزايا PRO", "دبل شانسا (1X · 12 · X2)", "نقاط ذكية على قوة الفريقين", "إطارات وجوائز VIP"]
-      : ["جولة PRO كل أسبوع", "نتيجة دقيقة (1-0 · 2-1 …)", "بوست يضاعف نقاطك", "إطارات PRO"];
-    const list = el("div", "perks");
-    for (const t of perks) list.append(el("div", "perk", "• " + t));
-    card.append(list);
-    card.append(el("p", "small muted", "الاشتراك بينفعّل من إدارة زينغو — اطلب الاشتراك من البوت وبيردّوا عليك."));
-    const go = el("a", "btn primary", "اطلب الاشتراك");
-    go.href = "https://t.me/ZINGOCOMPETITIONBOT";
-    go.target = "_blank";
-    go.rel = "noopener";
-    card.append(go);
-    const later = el("button", "btn", "بعدين");
-    later.onclick = close;
-    card.append(later);
+    const body = el("div", "sub-flow");
+    card.append(body);
+    let chose = false;
+    const renderHome = (mine) => {
+      body.replaceChildren();
+      body.append(el("div", "logo big", "ZINGO " + label));
+      body.append(el("p", "muted", "عذراً، لست مشتركاً بـ " + label + " — هالمسابقة للمشتركين بس."));
+      const perks = t === "vip"
+        ? ["جولة VIP كل أسبوع", "كل مزايا PRO", "دبل شانسا (1X · 12 · X2)", "نقاط ذكية على قوة الفريقين", "إطارات وجوائز VIP"]
+        : ["جولة PRO كل أسبوع", "نتيجة دقيقة (1-0 · 2-1 …)", "بوست يضاعف نقاطك", "إطارات PRO"];
+      const list = el("div", "perks");
+      for (const x of perks) list.append(el("div", "perk", "• " + x));
+      body.append(list);
+      const price = (mine && mine.price && mine.price[t]) || 250;
+      const openReq = ((mine && mine.requests) || []).find((r) => r.tier === t && r.status === "open");
+      if (openReq) {
+        const box = el("div", "sub-box");
+        box.append(el("strong", null, "طلبك قيد المراجعة ⏳"));
+        box.append(el("div", "small muted", "المبلغ: " + openReq.price + " ليرة جديدة · " + openReq.wallet_label));
+        box.append(el("div", "small", "رقم العملية: " + openReq.txn));
+        box.append(el("div", "small muted", "الكود: " + openReq.code + " — رح يوصلك إشعار أول ما ينفعّل اشتراكك."));
+        body.append(box);
+        const ok = el("button", "btn", "تمام");
+        ok.onclick = close;
+        body.append(ok);
+        return;
+      }
+      body.append(el("p", "sub-price", "المبلغ المطلوب: " + price + " ليرة سورية جديدة"));
+      body.append(el("p", "small muted", "اختار طريقة الدفع، بعدها بيطلعلك كود مخصص تحطه مع الحوالة."));
+      const row = el("div", "sub-methods");
+      for (const [key, name] of [["syriatel", "سيرياتل كاش"], ["sham", "شام كاش"]]) {
+        const b = el("button", "btn primary sub-method", name);
+        b.onclick = async () => {
+          chose = true;
+          b.disabled = true;
+          try {
+            const r = await api.subStart(t, key);
+            renderPay(r.req);
+          } catch (e) {
+            b.disabled = false;
+            toast(errorText(e));
+          }
+        };
+        row.append(b);
+      }
+      body.append(row);
+      const later = el("button", "btn", "بعدين");
+      later.onclick = close;
+      body.append(later);
+    };
+    const renderPay = (req) => {
+      body.replaceChildren();
+      body.append(el("div", "logo big", "ZINGO " + label));
+      body.append(el("p", "muted", "حوّل " + req.price + " ليرة سورية جديدة وابعتها بهالخطوات:"));
+      const box = el("div", "sub-box");
+      box.append(el("div", "sub-step", "١ · حوّل " + req.price + " ليرة جديدة عبر " + req.wallet_label));
+      if (req.wallet_no) box.append(el("div", "sub-num", "على الرقم: " + req.wallet_no));
+      else box.append(el("div", "small muted", "الإدارة لسا ما حددت رقم المحفظة — تواصل مع البوت."));
+      box.append(el("div", "sub-step", "٢ · حط الكود التالي مع الحوالة:"));
+      box.append(el("div", "sub-code", req.code));
+      const copy = el("button", "btn small", "انسخ الكود");
+      copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(req.code); toast("انسخ الكود ✅"); }
+        catch (e) { toast(req.code); }
+      };
+      box.append(copy);
+      body.append(box);
+      const txn = el("input", "sub-txn");
+      txn.placeholder = "رقم العملية";
+      txn.style.direction = "ltr";
+      body.append(txn);
+      const send = el("button", "btn primary", "قدّم الطلب");
+      send.onclick = async () => {
+        const v = txn.value.trim();
+        if (v.length < 4) return toast("اكتب رقم العملية.");
+        send.disabled = true;
+        send.textContent = "عم نرسل…";
+        try {
+          await api.subConfirm(req.id, v);
+          body.replaceChildren();
+          body.append(el("div", "logo big", "ZINGO " + label));
+          const done = el("div", "sub-box");
+          done.append(el("strong", null, "وصل طلبك ✅"));
+          done.append(el("div", "small muted", "الإدارة بتتأكد من الحوالة وبتفعّل اشتراكك. رح يوصلك إشعار أول ما يصير جاهز."));
+          done.append(el("div", "small", "رقم العملية: " + v + " · الكود: " + req.code));
+          body.append(done);
+          const ok = el("button", "btn primary", "تمام");
+          ok.onclick = close;
+          body.append(ok);
+        } catch (e) {
+          send.disabled = false;
+          send.textContent = "قدّم الطلب";
+          toast(errorText(e));
+        }
+      };
+      body.append(send);
+      const back = el("button", "btn", "رجوع");
+      back.onclick = () => { chose = false; renderHome(null); };
+      body.append(back);
+    };
+    renderHome(null);
+    api.subMine().then((d) => { if (!chose && body.isConnected && !body.querySelector(".sub-box")) renderHome(d); }).catch(() => {});
   });
 }
 

@@ -154,6 +154,12 @@ const SCHEMA = [
     status TEXT NOT NULL DEFAULT 'open', at INTEGER NOT NULL, done_at INTEGER,
     wallet TEXT, wallet_no TEXT, holder TEXT)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS z_claims_u ON z_claims(tg, round_id)`,
+  `CREATE TABLE IF NOT EXISTS z_sub_reqs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, tg TEXT NOT NULL, tier TEXT NOT NULL,
+    price INTEGER NOT NULL, wallet TEXT NOT NULL, code TEXT NOT NULL UNIQUE,
+    txn TEXT, status TEXT NOT NULL DEFAULT 'awaiting', at INTEGER NOT NULL,
+    done_at INTEGER, days INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS z_sub_reqs_tg ON z_sub_reqs(tg, id DESC)`,
   `CREATE TABLE IF NOT EXISTS z_wheel (
     tg TEXT PRIMARY KEY, spins INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0,
     last_prize TEXT, last_won_at INTEGER, updated_at INTEGER NOT NULL DEFAULT 0)`,
@@ -1574,6 +1580,131 @@ async function adminClaimDone(env, b) {
     await addNotif(env, c.tg, "claim", "تم تسليم جائزتك 🎉", c.prize + " — مبروك!");
   }
   return json({ ok: true, id });
+}
+
+// ---------- subscription requests (طلب اشتراك PRO/VIP) ----------
+// The player picks a wallet, gets a personal code, transfers the price and sends the
+// transaction number. The admins get a notification on the phone and on the bot, and
+// approve or reject the request by hand from the admin panel.
+const SUB_PRICE = { pro: 250, vip: 250 };
+const PAY_WALLETS = { syriatel: "سيرياتل كاش", sham: "شام كاش" };
+async function payWalletNumbers(env) {
+  return { syriatel: await getMeta(env, "pay_syriatel", ""), sham: await getMeta(env, "pay_sham", "") };
+}
+function subReqCode(wallet) {
+  let n = "";
+  for (let i = 0; i < 5; i++) n += Math.floor(Math.random() * 10);
+  return "ZNG-" + (wallet === "sham" ? "SH" : "SY") + n;
+}
+function subReqOut(r, walletNo) {
+  const tier = r.tier === "vip" ? "vip" : "pro";
+  return {
+    id: r.id, tier, price: Number(r.price) || SUB_PRICE[tier], wallet: r.wallet,
+    wallet_label: PAY_WALLETS[r.wallet] || r.wallet, wallet_no: walletNo != null ? walletNo : "",
+    code: r.code, txn: r.txn || "", status: r.status, at: r.at, done_at: r.done_at || null, days: r.days || null,
+  };
+}
+async function subStart(env, user, b) {
+  const tier = b && b.tier === "vip" ? "vip" : "pro";
+  const wallet = String((b && b.wallet) || "").trim();
+  if (!PAY_WALLETS[wallet]) return fail("bad_wallet");
+  const numbers = await payWalletNumbers(env);
+  const old = await env.DB.prepare(
+    "SELECT * FROM z_sub_reqs WHERE tg=? AND tier=? AND status IN ('awaiting','open') ORDER BY id DESC LIMIT 1"
+  ).bind(String(user.id), tier).first();
+  if (old && old.status === "open") return json({ ok: true, submitted: true, req: subReqOut(old, numbers[old.wallet] || "") });
+  if (old && old.wallet === wallet) return json({ ok: true, req: subReqOut(old, numbers[old.wallet] || "") });
+  if (old) {
+    let code = subReqCode(wallet);
+    for (let i = 0; i < 5; i++) {
+      const clash = await env.DB.prepare("SELECT id FROM z_sub_reqs WHERE code=?").bind(code).first();
+      if (!clash) break;
+      code = subReqCode(wallet);
+    }
+    await env.DB.prepare("UPDATE z_sub_reqs SET wallet=?, code=?, at=? WHERE id=?").bind(wallet, code, now(), old.id).run();
+    const row = await env.DB.prepare("SELECT * FROM z_sub_reqs WHERE id=?").bind(old.id).first();
+    return json({ ok: true, req: subReqOut(row, numbers[wallet] || "") });
+  }
+  let code = subReqCode(wallet);
+  for (let i = 0; i < 5; i++) {
+    const clash = await env.DB.prepare("SELECT id FROM z_sub_reqs WHERE code=?").bind(code).first();
+    if (!clash) break;
+    code = subReqCode(wallet);
+  }
+  const ins = await env.DB.prepare(
+    "INSERT INTO z_sub_reqs (tg,tier,price,wallet,code,status,at) VALUES (?,?,?,?,?,'awaiting',?)"
+  ).bind(String(user.id), tier, SUB_PRICE[tier], wallet, code, now()).run();
+  const row = await env.DB.prepare("SELECT * FROM z_sub_reqs WHERE id=?").bind(ins.meta.last_row_id).first();
+  return json({ ok: true, req: subReqOut(row, numbers[wallet] || "") });
+}
+async function subConfirm(env, user, b) {
+  const id = Number(b && b.id) || 0;
+  const txn = String((b && b.txn) || "").trim().replace(/\s+/g, " ");
+  if (!id) return fail("bad_request");
+  if (txn.length < 4 || txn.length > 40) return fail("bad_txn");
+  const r = await env.DB.prepare("SELECT * FROM z_sub_reqs WHERE id=? AND tg=?").bind(id, String(user.id)).first();
+  if (!r) return fail("not_found", 404);
+  if (r.status === "open" || r.status === "approved") return json({ ok: true, already: true, req: subReqOut(r, "") });
+  if (r.status !== "awaiting") return fail("already_closed", 409);
+  const t = now();
+  await env.DB.prepare("UPDATE z_sub_reqs SET txn=?, status='open', at=? WHERE id=?").bind(txn, t, id).run();
+  const player = await env.DB.prepare("SELECT name FROM z_players WHERE tg=?").bind(String(user.id)).first();
+  const name = (player && player.name) || String(user.id);
+  const label = PAY_WALLETS[r.wallet] || r.wallet;
+  await addNotif(env, user.id, "sub", "وصل طلب اشتراكك ✅", "طلب " + String(r.tier).toUpperCase() + " وصل للإدارة. بعد التحقق من الحوالة بينفعّل اشتراكك.");
+  for (const admin of adminIds(env)) {
+    if (!/^\d{3,}$/.test(admin)) continue;
+    await addNotif(
+      env, admin, "sub", "طلب اشتراك " + String(r.tier).toUpperCase() + " جديد",
+      name + " (" + user.id + ")\n" + label + " · " + r.price + " ليرة جديدة\nرقم العملية: " + txn + "\nالكود: " + r.code
+    );
+  }
+  const row = await env.DB.prepare("SELECT * FROM z_sub_reqs WHERE id=?").bind(id).first();
+  return json({ ok: true, req: subReqOut(row, "") });
+}
+async function subMine(env, user) {
+  const rows = (await env.DB.prepare(
+    "SELECT * FROM z_sub_reqs WHERE tg=? ORDER BY id DESC LIMIT 10"
+  ).bind(String(user.id)).all()).results || [];
+  const numbers = await payWalletNumbers(env);
+  return json({ ok: true, price: SUB_PRICE, requests: rows.map((r) => subReqOut(r, numbers[r.wallet] || "")) });
+}
+async function adminPayWalletsGet(env) {
+  return json({ ok: true, wallets: PAY_WALLETS, numbers: await payWalletNumbers(env), price: SUB_PRICE });
+}
+async function adminPayWalletsSet(env, b) {
+  const syr = String((b && b.syriatel) || "").trim().slice(0, 40);
+  const sham = String((b && b.sham) || "").trim().slice(0, 40);
+  await setMeta(env, "pay_syriatel", syr);
+  await setMeta(env, "pay_sham", sham);
+  return adminPayWalletsGet(env);
+}
+async function adminSubReqs(env) {
+  const rows = (await env.DB.prepare(
+    "SELECT r.*, p.name FROM z_sub_reqs r LEFT JOIN z_players p ON p.tg=r.tg ORDER BY (r.status='open') DESC, r.id DESC LIMIT 80"
+  ).all()).results || [];
+  const numbers = await payWalletNumbers(env);
+  return json({ ok: true, requests: rows.map((r) => ({ ...subReqOut(r, numbers[r.wallet] || ""), name: r.name || String(r.tg), tg: r.tg })) });
+}
+async function adminSubReqAction(env, b) {
+  const id = Number(b && b.id) || 0;
+  const action = String((b && b.action) || "");
+  const r = await env.DB.prepare("SELECT * FROM z_sub_reqs WHERE id=?").bind(id).first();
+  if (!r) return fail("not_found", 404);
+  if (r.status !== "open") return fail("not_open", 409);
+  const t = now();
+  if (action === "approve") {
+    const days = Math.max(1, Number(b && b.days) || SUB_DAYS);
+    const tier = r.tier === "vip" ? "vip" : "pro";
+    const ends = t + days * 86400;
+    await env.DB.prepare("INSERT INTO z_subs (tg,tier,ends_at) VALUES (?,?,?) ON CONFLICT(tg,tier) DO UPDATE SET ends_at=excluded.ends_at").bind(String(r.tg), tier, ends).run();
+    await env.DB.prepare("UPDATE z_sub_reqs SET status='approved', done_at=?, days=? WHERE id=?").bind(t, days, id).run();
+    await addNotif(env, r.tg, "sub", "تم تفعيل اشتراك " + tier.toUpperCase() + " 🎉", "اشتراكك صار فعّال لمدة " + days + " يوم. يلا العب!");
+  } else if (action === "reject") {
+    await env.DB.prepare("UPDATE z_sub_reqs SET status='rejected', done_at=? WHERE id=?").bind(t, id).run();
+    await addNotif(env, r.tg, "sub", "طلب الاشتراك ما انقبل", "ما قدرنا نأكد الحوالة. تواصل مع الإدارة أو البوت لمزيد من التفاصيل.");
+  } else return fail("bad_action");
+  return json({ ok: true, id, status: action === "approve" ? "approved" : "rejected" });
 }
 
 async function ranking(env, user, tier, roundId) {
@@ -3686,6 +3817,9 @@ export default {
         case "/api/notifications/read": return post ? notifRead(env, user) : fail("method", 405);
         case "/api/claims": return claimsMine(env, user);
         case "/api/claims/request": return post ? claimRequest(env, user, body) : fail("method", 405);
+        case "/api/sub/mine": return subMine(env, user);
+        case "/api/sub/start": return post ? subStart(env, user, body) : fail("method", 405);
+        case "/api/sub/confirm": return post ? subConfirm(env, user, body) : fail("method", 405);
         case "/api/rank/leaderboard": return rankLeaderboard(env, user, q.get("limit"));
         case "/api/player": return publicPlayer(env, q.get("key"));
         case "/api/push/register": return post ? registerPush(env, user, body) : fail("method", 405);
@@ -3737,6 +3871,8 @@ export default {
           return json({ ok: true, url: u });
         }
         if (url.pathname === "/api/admin/claims") { return post ? adminClaimDone(env, body) : adminClaims(env); }
+        if (url.pathname === "/api/admin/subreqs") { return post ? adminSubReqAction(env, body) : adminSubReqs(env); }
+        if (url.pathname === "/api/admin/paywallets") { return post ? adminPayWalletsSet(env, body) : adminPayWalletsGet(env); }
         if (url.pathname === "/api/admin/agentmail") {
           // The agent's inbox address, and one email sent through it.
           if (!agentmailEnabled(env)) return fail("agentmail_off", 503);

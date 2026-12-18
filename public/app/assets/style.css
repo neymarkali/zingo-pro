@@ -1816,3 +1816,14 @@ html[data-tier="vip"] .round.round-hero { background:radial-gradient(36% 150% at
 .lp-stat-n{min-width:34px;height:26px;line-height:26px;text-align:center;border-radius:8px;background:#16233d;color:#fff;font-size:14px;font-weight:700}
 .lp-stat-n.away{background:#16233d}
 .lp-stat-label{font-size:12.5px;color:#b9c4dc;white-space:nowrap}
+
+/* subscription request flow */
+.sub-flow { display: flex; flex-direction: column; gap: 8px; }
+.sub-price { margin: 4px 0 0; text-align: center; font-weight: 800; color: var(--gold); font-size: 15px; }
+.sub-methods { display: flex; gap: 8px; }
+.sub-methods .btn { flex: 1; }
+.sub-box { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 14px; background: rgba(255,255,255,0.05); border: 1px solid var(--line); }
+.sub-step { font-size: 13px; color: var(--text); font-weight: 700; }
+.sub-num { font-size: 16px; font-weight: 900; direction: ltr; text-align: center; letter-spacing: 0.5px; color: #fff; padding: 6px; border-radius: 10px; background: rgba(246,199,80,0.14); }
+.sub-code { font-size: 20px; font-weight: 900; direction: ltr; text-align: center; letter-spacing: 2px; color: var(--gold); padding: 8px; border-radius: 10px; background: rgba(246,199,80,0.12); border: 1px dashed color-mix(in srgb, var(--gold) 55%, transparent); }
+.sub-txn { width: 100%; padding: 11px 12px; border-radius: 12px; font-family: inherit; font-size: 15px; text-align: center; background: rgba(255,255,255,0.06); border: 1px solid var(--line); color: var(--text); }

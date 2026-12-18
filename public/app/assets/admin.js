@@ -131,6 +131,84 @@ export function openAdminScreen({ toast }) {
     } catch (e) { gOut.replaceChildren(); fail(e); }
   };
 
+  /* ---------- 1b. subscription requests ---------- */
+  const sr = section("طلبات الاشتراك");
+  const sc = card(sr);
+  const srReload = button("تحديث");
+  const srList = h("div", "adm-list");
+  sc.append(srReload, srList);
+  const loadSubs = async () => {
+    srList.replaceChildren(h("div", "small muted", "عم نحمل…"));
+    try {
+      const r = await api.admin.subReqs(pass);
+      const reqs = r.requests || [];
+      srList.replaceChildren();
+      if (!reqs.length) srList.append(h("div", "small muted", "ما في طلبات اشتراك."));
+      for (const q of reqs) {
+        const row = h("div", "adm-claim");
+        const st = q.status === "open" ? "بانتظار المراجعة" : q.status === "approved" ? "تمت الموافقة" : q.status === "rejected" ? "مرفوض" : q.status === "awaiting" ? "لسا ما دفع" : q.status;
+        row.append(h("div", "adm-claim-t", q.name + " · " + q.tg + " — " + String(q.tier).toUpperCase() + " · " + st));
+        row.append(h("div", "adm-claim-p", q.price + " ليرة جديدة · " + q.wallet_label + (q.wallet_no ? " · " + q.wallet_no : "") + "\nالكود: " + q.code + (q.txn ? " · رقم العملية: " + q.txn : "") + "\n" + when(q.at) + (q.status === "approved" ? " · " + (q.days || 7) + " أيام" : "")));
+        if (q.status === "open") {
+          const acts = h("div", "adm-row");
+          const ok = button("موافقة ومنح ٧ أيام", true);
+          ok.onclick = async () => {
+            ok.disabled = true;
+            try {
+              await api.admin.subReqAction({ id: q.id, action: "approve", days: 7 }, pass);
+              say("تم تفعيل " + String(q.tier).toUpperCase() + " لـ " + q.name);
+              loadSubs();
+            } catch (e) { fail(e); ok.disabled = false; }
+          };
+          const no = button("رفض");
+          no.onclick = async () => {
+            if (!confirm("رفض طلب " + q.name + "؟")) return;
+            no.disabled = true;
+            try {
+              await api.admin.subReqAction({ id: q.id, action: "reject" }, pass);
+              say("انرفض طلب " + q.name);
+              loadSubs();
+            } catch (e) { fail(e); no.disabled = false; }
+          };
+          acts.append(ok, no);
+          row.append(acts);
+        }
+        srList.append(row);
+      }
+    } catch (e) { srList.replaceChildren(); fail(e); }
+  };
+  srReload.onclick = loadSubs;
+  loadSubs();
+
+  /* ---------- 1c. payment wallet numbers ---------- */
+  const pw = section("أرقام الدفع");
+  const pc = card(pw);
+  const pwRow = h("div", "adm-row");
+  const syrIn = input("رقم سيرياتل كاش");
+  const shamIn = input("رقم شام كاش");
+  syrIn.style.direction = "ltr";
+  shamIn.style.direction = "ltr";
+  pwRow.append(syrIn, shamIn);
+  const pwSave = button("حفظ الأرقام", true);
+  const pwNote = h("div", "small muted", "");
+  pc.append(pwRow, pwSave, pwNote);
+  const loadW = async () => {
+    try {
+      const r = await api.admin.payWallets(pass);
+      syrIn.value = (r.numbers && r.numbers.syriatel) || "";
+      shamIn.value = (r.numbers && r.numbers.sham) || "";
+      pwNote.textContent = "المبلغ المطلوب: " + ((r.price && r.price.pro) || 250) + " ليرة سورية جديدة";
+    } catch (e) { fail(e); }
+  };
+  pwSave.onclick = async () => {
+    pwSave.disabled = true;
+    try {
+      await api.admin.savePayWallets({ syriatel: syrIn.value.trim(), sham: shamIn.value.trim() }, pass);
+      say("انحفظت أرقام الدفع ✅");
+    } catch (e) { fail(e); } finally { pwSave.disabled = false; }
+  };
+  loadW();
+
   /* ---------- 2. add a round from fixtures ---------- */
   const rs = section("جلب مباريات وإضافة جولة");
   const rc = card(rs);
