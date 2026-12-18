@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+  <meta name="theme-color" content="#0a1224" />
+  <title>ZINGO — معاينة الملعب</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" />
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 14px 12px 30px; background: #0a1224; color: #eef2fa; font-family: Cairo, system-ui, sans-serif; }
+    .wrap { max-width: 520px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    h1 { font-size: 17px; font-weight: 900; margin: 0; text-align: center; }
+    .sub { margin: 0; text-align: center; color: #8593b0; font-size: 12.5px; line-height: 1.7; }
+    .sb { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; background: linear-gradient(160deg, #14213a, #0e1828); border-radius: 20px; padding: 12px 14px 10px; border: 1px solid rgba(238,242,250,.06); }
+    .tm { font-size: 15px; font-weight: 800; }
+    .tm.home { text-align: right; }
+    .tm.away { text-align: left; }
+    .sc { font-size: 34px; font-weight: 900; direction: ltr; padding: 0 8px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .sc.pop { animation: pop .6s cubic-bezier(.2,1.6,.4,1); }
+    @keyframes pop { 0% { transform: scale(1); } 35% { transform: scale(1.28); color: #f6c750; } 100% { transform: scale(1); } }
+    .meta { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 12.5px; color: #8593b0; }
+    .status { color: #ffe49a; font-weight: 700; }
+    .pitch-wrap { position: relative; border-radius: 22px; padding: 9px; overflow: hidden; background: #0d2a1d; border: 1px solid rgba(238,242,250,.06); }
+    .pitch-wrap.flash { animation: flash 1.2s ease-out; }
+    @keyframes flash {
+      0% { box-shadow: 0 0 0 0 rgba(246,199,80,0); }
+      20% { box-shadow: 0 0 60px 8px rgba(246,199,80,.45), inset 0 0 0 3px rgba(246,199,80,.9); }
+      100% { box-shadow: 0 0 0 0 rgba(246,199,80,0); }
+    }
+    canvas { width: 100%; height: auto; aspect-ratio: 113 / 76; display: block; border-radius: 14px; }
+    .banner { position: absolute; top: 13%; left: 50%; transform: translateX(-50%); padding: 8px 18px; border-radius: 999px; font-size: 15px; font-weight: 800; white-space: nowrap; max-width: 88%; overflow: hidden; text-overflow: ellipsis; opacity: 0; pointer-events: none; background: #0e1828; color: #eef2fa; border: 1px solid rgba(238,242,250,.12); box-shadow: 0 10px 30px rgba(0,0,0,.45); z-index: 3; }
+    .banner.show { animation: bin .45s cubic-bezier(.2,1.4,.4,1) forwards; }
+    .banner.gold { background: linear-gradient(120deg, #f6c750, #ffe49a); color: #1a1405; border-color: transparent; }
+    .banner.danger { background: #ff9b57; color: #2a1206; border-color: transparent; }
+    .banner.var { background: #123b63; color: #6ec3ff; border-color: rgba(110,195,255,.4); }
+    .banner.card { background: #3a2f10; color: #ffd166; border-color: rgba(255,209,102,.35); }
+    .banner.corner { background: #12324a; color: #8fd4ff; border-color: rgba(143,212,255,.4); }
+    @keyframes bin { 0% { opacity: 0; transform: translate(-50%, -8px) scale(.85); } 100% { opacity: 1; transform: translate(-50%, 0) scale(1); } }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    button { font-family: inherit; font-weight: 800; font-size: 13.5px; padding: 11px 8px; border-radius: 14px; border: 1px solid #22314f; background: #101c33; color: #eef2fa; cursor: pointer; }
+    button:active { transform: scale(.98); }
+    button.gold { background: linear-gradient(120deg, #f6c750, #ffe49a); color: #1a1405; border-color: transparent; }
+    button.blue { background: #12324a; color: #8fd4ff; border-color: #27506e; }
+    button.red { background: #3a1717; color: #ff8c8c; border-color: #6b2a2a; }
+    button.full { grid-column: 1 / -1; }
+    button.off { background: #1b2740; color: #b9c4dc; }
+    .note { font-size: 12px; color: #8593b0; text-align: center; line-height: 1.7; margin: 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>⚽ معاينة الملعب الجديد</h1>
+    <p class="sub">هاي محاكاة للملعب: جرّب الأزرار وشوف كيف تطلع الأهداف والركنيات والبطاقات.</p>
+
+    <div class="sb">
+      <div class="tm home" id="hn">مانشستر سيتي</div>
+      <div class="sc" id="sc">0 - 0</div>
+      <div class="tm away" id="an">ليفربول</div>
+      <div class="meta"><span id="min">الدقيقة 63'</span><span class="status" id="st">مباراة متعادلة</span></div>
+    </div>
+
+    <div class="pitch-wrap" id="pw">
+      <canvas id="cv"></canvas>
+      <div class="banner" id="bn"></div>
+    </div>
+
+    <div class="grid">
+      <button class="gold" data-ev="goal" data-side="home">⚽ هدف لمانشستر</button>
+      <button class="gold" data-ev="goal" data-side="away">⚽ هدف لليفربول</button>
+      <button class="blue" data-ev="corner" data-side="home">🚩 ركنية لمانشستر</button>
+      <button class="blue" data-ev="corner" data-side="away">🚩 ركنية لليفربول</button>
+      <button data-ev="card" data-side="home" data-text="بطاقة صفراء لـ مانشستر سيتي — رودري">🟨 بطاقة صفراء</button>
+      <button class="red" data-ev="card" data-side="away" data-text="بطاقة حمراء لـ ليفربول — فان دايك">🟥 بطاقة حمراء</button>
+      <button data-ev="shot" data-side="home">🎯 تسديدة</button>
+      <button data-ev="danger" data-side="away">⚡ هجوم خطير</button>
+      <button data-ev="var" data-side="home" class="full">🟦 مراجعة فار</button>
+      <button id="pause" class="full off">⏸ وقّف (اعرض لما المباراة «لم تبدأ»)</button>
+    </div>
+    <p class="note">لما المباراة تكون «لم تبدأ» أو «انتهت»: الكرة واللاعبين يبقون ثابتين بمكانهم.</p>
+  </div>
+
+  <script type="module">
+    import { createPitch } from "./assets/pitch.js";
+    const $ = (s) => document.querySelector(s);
+    const H = "مانشستر سيتي", A = "ليفربول";
+    const pitch = createPitch($("#cv"));
+    pitch.setState({ home: H, away: A, status: "live" });
+    let hg = 0, ag = 0, live = true;
+    const bn = $("#bn");
+    let bnT = 0;
+    function banner(text, kind, ms) {
+      bn.className = "banner"; void bn.offsetWidth;
+      bn.textContent = text; bn.className = "banner show " + kind;
+      clearTimeout(bnT); bnT = setTimeout(() => bn.classList.remove("show"), ms || 1500);
+    }
+    function score(pop) {
+      $("#sc").textContent = hg + " - " + ag;
+      if (pop) { $("#sc").classList.remove("pop"); void $("#sc").offsetWidth; $("#sc").classList.add("pop"); }
+      $("#st").textContent = hg > ag ? H + " متقدم" : ag > hg ? A + " متقدم" : "مباراة متعادلة";
+    }
+    let q = Promise.resolve();
+    function run(fn) { q = q.then(fn).catch(() => {}); }
+
+    document.querySelectorAll("button[data-ev]").forEach((b) => {
+      b.onclick = () => run(async () => {
+        const ev = { type: b.dataset.ev, side: b.dataset.side, text: b.dataset.text || "" };
+        const team = ev.side === "home" ? H : A;
+        if (ev.type === "goal") {
+          banner("هدف لـ " + team + "!", "gold", 2300);
+          await pitch.play(ev);
+          if (ev.side === "home") hg++; else ag++;
+          score(true);
+          $("#pw").classList.remove("flash"); void $("#pw").offsetWidth; $("#pw").classList.add("flash");
+        } else if (ev.type === "corner") {
+          banner("ركنية لـ " + team, "corner", 1500);
+          await pitch.play(ev);
+        } else if (ev.type === "card") {
+          banner(ev.text, "card", 1600);
+          await pitch.play(ev);
+        } else if (ev.type === "shot") {
+          banner("تسديدة!", "gold", 1100);
+          await pitch.play(ev);
+        } else if (ev.type === "danger") {
+          banner("هجوم خطير", "danger", 1300);
+          await pitch.play(ev);
+        } else if (ev.type === "var") {
+          banner("فار: مراجعة الهدف", "var", 2200);
+          await pitch.play(ev);
+        }
+      });
+    });
+
+    $("#pause").onclick = () => {
+      live = !live;
+      pitch.setState({ status: live ? "live" : "upcoming" });
+      $("#min").textContent = live ? "الدقيقة 63'" : "لم تبدأ";
+      $("#st").textContent = live ? (hg > ag ? H + " متقدم" : ag > hg ? A + " متقدم" : "مباراة متعادلة") : "";
+      $("#pause").textContent = live ? "⏸ وقّف (اعرض لما المباراة «لم تبدأ»)" : "▶ شغّل (المباراة مباشرة)";
+      $("#pause").classList.toggle("off", live);
+    };
+  </script>
+</body>
+</html>

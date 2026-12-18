@@ -2,6 +2,7 @@
 import { API_BASE, ApiError, adoptToken, adminPass, api, errorText, load, otherAccounts, phoneLogin, phoneStart, store, storedId, useAccount } from "./api.js";
 import { openAdminScreen } from "./admin.js";
 import { mountChallenge } from "./challenge.js";
+import { createPitch } from "./pitch.js";
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -34,6 +35,7 @@ const S = {
   todayMatches: null,   // { leagues: [...] } from /live/today
   liveSubs: [],          // [{type,id,events}] notification subscriptions
   todayOpen: {},        // league id -> bool collapsed state
+  todayOnlyLive: false, // «مباشر» filter: hide every match that is not in play
   liveReturnTab: "matches",
 };
 
@@ -720,51 +722,8 @@ let lpTimer = null, lpDrift = null, lpCtl = null;
 function stopLivePitch() {
   if (lpTimer) { clearInterval(lpTimer); lpTimer = null; }
   if (lpDrift) { clearInterval(lpDrift); lpDrift = null; }
-  if (lpCtl) { lpCtl.active = false; lpCtl = null; }
+  if (lpCtl) { if (lpCtl.pitch) lpCtl.pitch.destroy(); lpCtl.active = false; lpCtl = null; }
 }
-const LP_SVG = `
-    <svg class="lp-pitch" viewBox="-4 -4 113 76" role="img" aria-label="ملعب كرة قدم والكرة بمكانها الحالي">
-      <defs>
-        <pattern id="lpStripes" width="13.125" height="68" patternUnits="userSpaceOnUse">
-          <rect width="6.56" height="68" fill="rgba(255,255,255,0.035)"/>
-        </pattern>
-        <radialGradient id="lpLight" cx="50%" cy="0%" r="75%">
-          <stop offset="0" stop-color="#fff" stop-opacity=".16"/>
-          <stop offset="1" stop-color="#fff" stop-opacity="0"/>
-        </radialGradient>
-        <radialGradient id="lpVig" cx="50%" cy="50%" r="70%">
-          <stop offset=".6" stop-color="#000" stop-opacity="0"/>
-          <stop offset="1" stop-color="#000" stop-opacity=".35"/>
-        </radialGradient>
-        <filter id="lpShadow" x="-50%" y="-50%" width="200%" height="200%">
-          <feDropShadow dx=".3" dy=".5" stdDeviation=".4" flood-color="#000" flood-opacity=".5"/>
-        </filter>
-      </defs>
-      <rect x="-4" y="-4" width="113" height="76" fill="#1f5a3a"/>
-      <rect x="0" y="0" width="105" height="68" fill="url(#lpStripes)"/>
-      <g fill="none" stroke="rgba(238,242,250,0.8)" stroke-width="0.4">
-        <rect x="0" y="0" width="105" height="68"/>
-        <line x1="52.5" y1="0" x2="52.5" y2="68"/>
-        <circle cx="52.5" cy="34" r="9.15"/>
-        <circle cx="52.5" cy="34" r="0.4" fill="rgba(238,242,250,0.8)"/>
-        <rect x="0" y="13.84" width="16.5" height="40.32"/>
-        <rect x="88.5" y="13.84" width="16.5" height="40.32"/>
-        <rect x="0" y="24.84" width="5.5" height="18.32"/>
-        <rect x="99.5" y="24.84" width="5.5" height="18.32"/>
-        <path d="M 0 2.5 A 2.5 2.5 0 0 0 2.5 0"/>
-        <path d="M 102.5 0 A 2.5 2.5 0 0 0 105 2.5"/>
-        <path d="M 0 65.5 A 2.5 2.5 0 0 1 2.5 68"/>
-        <path d="M 102.5 68 A 2.5 2.5 0 0 1 105 65.5"/>
-      </g>
-      <rect x="-2.2" y="30.2" width="2.2" height="7.6" fill="rgba(255,255,255,0.1)" stroke="#eef2fa" stroke-width="0.4"/>
-      <rect x="105" y="30.2" width="2.2" height="7.6" fill="rgba(255,255,255,0.1)" stroke="#eef2fa" stroke-width="0.4"/>
-      <rect x="0" y="0" width="105" height="68" fill="url(#lpLight)"/>
-      <rect x="0" y="0" width="105" height="68" fill="url(#lpVig)"/>
-      <g id="lp-trail" stroke-linecap="round"></g>
-      <circle id="lp-ring" class="lp-ring" cx="52.5" cy="34" r="2.6" fill="none" stroke="#f6c750" stroke-width=".5"/>
-      <circle id="lp-ball" cx="52.5" cy="34" r="1.25" fill="#ffffff" filter="url(#lpShadow)"/>
-    </svg>`;
-const LP_CX = 52.5, LP_CY = 34, LP_TRAIL_MS = 900;
 let lpBannerTimers = new WeakMap();
 function lpBanner(c, text, kind, ms) {
   const b = c.els.banner;
@@ -775,32 +734,7 @@ function lpBanner(c, text, kind, ms) {
   clearTimeout(lpBannerTimers.get(b));
   lpBannerTimers.set(b, setTimeout(() => b.classList.remove("show"), ms || 1500));
 }
-function lpSetBall(c, x, y) {
-  c.x = x; c.y = y;
-  c.els.ball.setAttribute("cx", x.toFixed(2));
-  c.els.ball.setAttribute("cy", y.toFixed(2));
-  c.els.ring.setAttribute("cx", x.toFixed(2));
-  c.els.ring.setAttribute("cy", y.toFixed(2));
-}
-function lpMoveTo(c, tx, ty, dur) {
-  return new Promise((res) => {
-    const sx = c.x, sy = c.y, t0 = performance.now();
-    const step = (tm) => {
-      if (!c.active) return res();
-      const k = Math.min(1, (tm - t0) / dur);
-      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
-      lpSetBall(c, sx + (tx - sx) * e, sy + (ty - sy) * e);
-      if (k < 1) requestAnimationFrame(step); else res();
-    };
-    requestAnimationFrame(step);
-  });
-}
-function lpPulse(c) {
-  const r = c.els.ring;
-  r.classList.remove("pulse");
-  void r.getBoundingClientRect();
-  r.classList.add("pulse");
-}
+const lpWait = (ms) => new Promise((r) => setTimeout(r, ms));
 function lpPaintScore(c, pop) {
   c.els.scoreEl.textContent = c.hg + " - " + c.ag;
   if (pop) {
@@ -820,49 +754,44 @@ function lpAddEventRow(c, ev) {
   row.append(tm, tx);
   c.els.eventsEl.prepend(row);
 }
-function lpResetBall(c) { c.trail = []; lpSetBall(c, LP_CX, LP_CY); }
-async function lpIdleDrift(c) {
-  if (!c.active || c.busy) return;
-  const rnd = (a, b) => a + Math.random() * (b - a);
-  await lpMoveTo(c, rnd(43, 62), rnd(24, 44), rnd(1700, 2300));
-}
 async function lpPlayEvent(c, ev) {
   c.busy = true;
   const isHome = ev.side === "home";
   const teamName = isHome ? c.homeName : c.awayName;
-  const goalX = isHome ? 103 : 2;
-  const goalY = 28 + Math.random() * 12;
+  const pitch = c.pitch;
   if (ev.type === "danger") {
     lpBanner(c, "هجوم خطير", "danger", 1300);
-    await lpMoveTo(c, isHome ? 88 + Math.random() * 9 : 8 + Math.random() * 9, 22 + Math.random() * 24, 1300);
+    await pitch.play(ev);
+    await lpWait(550);
   } else if (ev.type === "shot") {
-    lpBanner(c, "تسديدة!", "gold", 1000);
-    await lpMoveTo(c, goalX, goalY, 900);
-    lpPulse(c);
-    await new Promise((r) => setTimeout(r, 700));
-    lpResetBall(c);
+    lpBanner(c, "تسديدة!", "gold", 1100);
+    await pitch.play(ev);
+    await lpWait(450);
   } else if (ev.type === "var") {
     lpBanner(c, "فار: مراجعة الهدف", "var", 2200);
-    await lpMoveTo(c, goalX, goalY, 1000);
-    lpPulse(c);
-    await new Promise((r) => setTimeout(r, 1500));
+    await pitch.play(ev);
+    await lpWait(350);
   } else if (ev.type === "goal") {
-    await lpMoveTo(c, goalX, goalY, 900);
-    lpPulse(c);
+    lpBanner(c, "هدف لـ " + teamName + "!", "gold", 2300);
+    await pitch.play(ev);
+    if (isHome) c.hg++; else c.ag++;
+    lpPaintScore(c, true);
     c.els.pitchWrap.classList.remove("flash");
     void c.els.pitchWrap.offsetWidth;
     c.els.pitchWrap.classList.add("flash");
-    if (isHome) c.hg++; else c.ag++;
-    lpPaintScore(c, true);
-    lpBanner(c, "هدف لـ " + teamName + "!", "gold", 2200);
-    await new Promise((r) => setTimeout(r, 1700));
-    lpResetBall(c);
+    await lpWait(1500);
+  } else if (ev.type === "corner") {
+    lpBanner(c, ev.text || "ركنية", "corner", 1500);
+    await pitch.play(ev);
+    await lpWait(1100);
   } else if (ev.type === "card") {
-    lpBanner(c, ev.text || "بطاقة", "card", 1400);
-    await new Promise((r) => setTimeout(r, 1000));
+    lpBanner(c, ev.text || "بطاقة", "card", 1600);
+    await pitch.play(ev);
+    await lpWait(750);
   } else {
     lpBanner(c, ev.text || "تحديث المباراة", "info", 1600);
-    await new Promise((r) => setTimeout(r, 700));
+    await pitch.play(ev);
+    await lpWait(300);
   }
   c.busy = false;
 }
@@ -927,15 +856,32 @@ function lpApply(c, d) {
   if (st !== "live" && st !== "ht") {
     c.els.statusEl.textContent = st === "ft" ? "النتيجة النهائية" : (d.status_text || "");
   }
+  // the pitch only simulates when the match is live; otherwise it stays still
+  if (c.pitch) c.pitch.setState({ home: c.homeName, away: c.awayName, status: st });
   if (c.first) { c.first = false; c.hg = c.target.hg; c.ag = c.target.ag; lpPaintScore(c, false); }
   lpUpdatePickRow(c);
-  for (const ev of d.events || []) {
+  const events = d.events || [];
+  lpPaintStats(c, events);
+  for (const ev of events) {
     if (!ev || !ev.id || c.seen.has(ev.id)) continue;
     c.seen.add(ev.id);
     lpAddEventRow(c, ev);
     c.queue.push(ev);
   }
   lpPump(c);
+}
+function lpPaintStats(c, events) {
+  const v = c.els.statVals;
+  if (!v) return;
+  for (const key of ["goal", "card", "corner"]) {
+    let h = 0, a = 0;
+    for (const e of events) {
+      if (!e || e.type !== key) continue;
+      if (e.side === "home") h++; else if (e.side === "away") a++;
+    }
+    v[key].h.textContent = String(h);
+    v[key].a.textContent = String(a);
+  }
 }
 async function lpPoll(c) {
   if (!c.active) return;
@@ -950,24 +896,6 @@ async function lpPoll(c) {
     lpSetOffline(c, true);
   }
 }
-function lpTrailFrame(now) {
-  const c = lpCtl;
-  if (c && c.active && c.els && c.els.trailG) {
-    const last = c.trail[c.trail.length - 1];
-    if (!last || Math.hypot(last.x - c.x, last.y - c.y) > 0.15) c.trail.push({ x: c.x, y: c.y, t: now });
-    c.trail = c.trail.filter((p) => now - p.t < LP_TRAIL_MS);
-    let html = "";
-    for (let i = 1; i < c.trail.length; i++) {
-      const a = c.trail[i - 1], b = c.trail[i];
-      const alpha = Math.max(0, 1 - (now - b.t) / LP_TRAIL_MS);
-      html += `<line x1="${a.x.toFixed(2)}" y1="${a.y.toFixed(2)}" x2="${b.x.toFixed(2)}" y2="${b.y.toFixed(2)}" stroke="#fff3c4" stroke-width="${(0.3 + alpha * 0.9).toFixed(2)}" opacity="${(alpha * 0.85).toFixed(3)}"/>`;
-    }
-    c.els.trailG.innerHTML = html;
-  }
-  requestAnimationFrame(lpTrailFrame);
-}
-requestAnimationFrame(lpTrailFrame);
-
 function renderLiveList(wrap) {
   const top = el("div", "lp-top");
   top.append(el("span", "lp-head-title", "المباشر"), el("span", "lp-live-tag on", "● مباشر"));
@@ -1040,9 +968,12 @@ function startLivePitchScreen(wrap, matchId) {
   sb.append(homeName, scoreEl, awayName, meta);
 
   const pitchWrap = el("div", "lp-pitch-wrap");
-  pitchWrap.innerHTML = LP_SVG;
+  const canvas = el("canvas", "lp-pitch-canvas");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "ملعب كرة قدم والكرة بمكانها الحالي");
   const banner = el("div", "lp-banner", "");
-  pitchWrap.append(banner);
+  pitchWrap.append(canvas, banner);
+  const pitch = createPitch(canvas);
 
   const pickRow = el("div", "lp-pickrow");
   pickRow.hidden = true;
@@ -1051,28 +982,34 @@ function startLivePitchScreen(wrap, matchId) {
   const pickState = el("span", "lp-pick-state", "");
   pickRow.append(pickMine, pickState);
 
+  // match stats (goals, cards, corners for each team) right above the pitch
+  const statsEl = el("section", "lp-stats");
+  const statVals = {};
+  for (const [key, label] of [["goal", "⚽ أهداف"], ["card", "🟨 بطاقات"], ["corner", "🚩 ركنيات"]]) {
+    const row = el("div", "lp-stat-row");
+    const h = el("b", "lp-stat-n home", "0"), a = el("b", "lp-stat-n away", "0");
+    statVals[key] = { h, a };
+    row.append(h, el("span", "lp-stat-label", label), a);
+    statsEl.append(row);
+  }
+
   const eventsEl = el("section", "lp-events");
   eventsEl.append(el("p", "lp-empty", "الأحداث بتنعرض هون بالترتيب الزمني."));
-  content.append(sb, pitchWrap, pickRow, eventsEl);
+  content.append(sb, statsEl, pitchWrap, pickRow, eventsEl);
 
   const c = {
     active: true, matchId: Number(matchId), seq: 0, first: true, hg: 0, ag: 0, target: { hg: 0, ag: 0 },
-    homeName: "", awayName: "", x: LP_CX, y: LP_CY, trail: [], busy: false, queue: [], playing: false, seen: new Set(), offline: false,
+    homeName: "", awayName: "", busy: false, queue: [], playing: false, seen: new Set(), offline: false, pitch,
     els: {
-      wrap, content, homeName, awayName, scoreEl, minuteEl, statusEl, banner, pitchWrap, eventsEl, liveTag, pickRow,
+      wrap, content, homeName, awayName, scoreEl, minuteEl, statusEl, banner, pitchWrap, eventsEl, liveTag, pickRow, statVals,
       pickTxt: pickMine.querySelector(".lp-pick-txt"), pickState,
-      ball: pitchWrap.querySelector("#lp-ball"), ring: pitchWrap.querySelector("#lp-ring"), trailG: pitchWrap.querySelector("#lp-trail"),
       offlineEl: null,
     },
   };
   wrap.append(content);
   lpCtl = c;
-  lpResetBall(c);
 
   lpTimer = setInterval(() => { if (!document.hidden && S.tab === "live" && c.active) lpPoll(c); }, 5000);
-  lpDrift = setInterval(() => {
-    if (c.active && !c.busy && !c.playing && !c.queue.length && !c.offline && c.els.content && !c.els.content.hidden) lpIdleDrift(c);
-  }, 2600);
   lpPoll(c);
 }
 
@@ -1343,7 +1280,37 @@ function renderTodayMatches(screen) {
     screen.append(btn);
     return;
   }
-  for (const lg of leagues) {
+  // live-only filter («مباشر») hides everything that is not in play right now
+  const isLiveNow = (m) => { const st = m.status || "upcoming"; return st === "live" || st === "ht"; };
+  const liveCount = leagues.reduce((n, lg) => n + (lg.matches || []).filter(isLiveNow).length, 0);
+  const shown = S.todayOnlyLive
+    ? leagues.map((lg) => ({ ...lg, matches: (lg.matches || []).filter(isLiveNow) })).filter((lg) => lg.matches.length)
+    : leagues;
+
+  // sticky control bar: red pulsing «مباشر» filter + fold/unfold every league at once
+  const bar = el("div", "today-bar");
+  const liveBtn = el("button", "live-filter" + (S.todayOnlyLive ? " on" : ""));
+  liveBtn.type = "button";
+  liveBtn.setAttribute("aria-pressed", S.todayOnlyLive ? "true" : "false");
+  liveBtn.append(el("i", "live-dot"), document.createTextNode("مباشر"));
+  if (liveCount) liveBtn.append(el("span", "live-count", String(liveCount)));
+  liveBtn.onclick = () => { S.todayOnlyLive = !S.todayOnlyLive; render(); };
+  const allClosed = shown.length > 0 && shown.every((lg) => S.todayOpen[lg.id] === false);
+  const foldBtn = el("button", "btn small fold-all", allClosed ? "▸ فتح الكل" : "▾ طيّ الكل");
+  foldBtn.type = "button";
+  foldBtn.setAttribute("aria-label", allClosed ? "فتح كل الدوريات" : "طيّ كل الدوريات");
+  foldBtn.onclick = () => {
+    const close = !allClosed;
+    for (const lg of shown) S.todayOpen[lg.id] = !close;
+    render();
+  };
+  bar.append(liveBtn, foldBtn);
+  screen.append(bar);
+
+  if (S.todayOnlyLive && !shown.length) {
+    screen.append(el("p", "muted", "ما في مباريات مباشرة هلق — اضغط «مباشر» مرة تانية لترجع تشوف كل المباريات."));
+  }
+  for (const lg of shown) {
     const open = S.todayOpen[lg.id] !== false;
     const headRow = el("div", "league-head");
     const head = el("button", "league-toggle", (open ? "▾ " : "▸ ") + (lg.name_ar || lg.name || "دوري"));
@@ -1360,15 +1327,10 @@ function renderTodayMatches(screen) {
       const teams = el("div", "teams");
       teams.append(el("span", "t home", m.home));
       const st = m.status || "upcoming";
-      if (st === "live") {
-        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
-        else teams.append(el("span", "vs live", "LIVE"));
-      } else if (st === "ht") {
-        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
-        else teams.append(el("span", "vs", "HT"));
-      } else if (st === "ft") {
-        if (m.score && (m.score.hg != null || m.score.ag != null)) teams.append(el("span", "score", (m.score.hg != null ? m.score.hg : 0) + " - " + (m.score.ag != null ? m.score.ag : 0)));
-        else teams.append(el("span", "vs", "FT"));
+      // live, half time and finished matches always show the score, never the kickoff time
+      if (st === "live" || st === "ht" || st === "ft") {
+        const sc = m.score || {};
+        teams.append(el("span", "score", (sc.hg != null ? sc.hg : 0) + " - " + (sc.ag != null ? sc.ag : 0)));
       } else {
         teams.append(el("span", "kickoff-time", fmtKickoff(m.kickoff)));
       }
@@ -2427,25 +2389,111 @@ function openSheet(build) {
 }
 
 function showSubscribe(tier) {
-  const label = tierName(tier);
+  const t = tier === "vip" ? "vip" : "pro";
+  const label = tierName(t);
   openSheet((card, close) => {
-    card.append(el("div", "logo big", "ZINGO " + label));
-    card.append(el("p", "muted", "عذراً، لست مشتركاً بـ " + label + " — هالمسابقة للمشتركين بس."));
-    const perks = tier === "vip"
-      ? ["جولة VIP كل أسبوع", "كل مزايا PRO", "دبل شانسا (1X · 12 · X2)", "نقاط ذكية على قوة الفريقين", "إطارات وجوائز VIP"]
-      : ["جولة PRO كل أسبوع", "نتيجة دقيقة (1-0 · 2-1 …)", "بوست يضاعف نقاطك", "إطارات PRO"];
-    const list = el("div", "perks");
-    for (const t of perks) list.append(el("div", "perk", "• " + t));
-    card.append(list);
-    card.append(el("p", "small muted", "الاشتراك بينفعّل من إدارة زينغو — اطلب الاشتراك من البوت وبيردّوا عليك."));
-    const go = el("a", "btn primary", "اطلب الاشتراك");
-    go.href = "https://t.me/ZINGOCOMPETITIONBOT";
-    go.target = "_blank";
-    go.rel = "noopener";
-    card.append(go);
-    const later = el("button", "btn", "بعدين");
-    later.onclick = close;
-    card.append(later);
+    const body = el("div", "sub-flow");
+    card.append(body);
+    let chose = false;
+    const renderHome = (mine) => {
+      body.replaceChildren();
+      body.append(el("div", "logo big", "ZINGO " + label));
+      body.append(el("p", "muted", "عذراً، لست مشتركاً بـ " + label + " — هالمسابقة للمشتركين بس."));
+      const perks = t === "vip"
+        ? ["جولة VIP كل أسبوع", "كل مزايا PRO", "دبل شانسا (1X · 12 · X2)", "نقاط ذكية على قوة الفريقين", "إطارات وجوائز VIP"]
+        : ["جولة PRO كل أسبوع", "نتيجة دقيقة (1-0 · 2-1 …)", "بوست يضاعف نقاطك", "إطارات PRO"];
+      const list = el("div", "perks");
+      for (const x of perks) list.append(el("div", "perk", "• " + x));
+      body.append(list);
+      const price = (mine && mine.price && mine.price[t]) || 250;
+      const openReq = ((mine && mine.requests) || []).find((r) => r.tier === t && r.status === "open");
+      if (openReq) {
+        const box = el("div", "sub-box");
+        box.append(el("strong", null, "طلبك قيد المراجعة ⏳"));
+        box.append(el("div", "small muted", "المبلغ: " + openReq.price + " ليرة جديدة · " + openReq.wallet_label));
+        box.append(el("div", "small", "رقم العملية: " + openReq.txn));
+        box.append(el("div", "small muted", "الكود: " + openReq.code + " — رح يوصلك إشعار أول ما ينفعّل اشتراكك."));
+        body.append(box);
+        const ok = el("button", "btn", "تمام");
+        ok.onclick = close;
+        body.append(ok);
+        return;
+      }
+      body.append(el("p", "sub-price", "المبلغ المطلوب: " + price + " ليرة سورية جديدة"));
+      body.append(el("p", "small muted", "اختار طريقة الدفع، بعدها بيطلعلك كود مخصص تحطه مع الحوالة."));
+      const row = el("div", "sub-methods");
+      for (const [key, name] of [["syriatel", "سيرياتل كاش"], ["sham", "شام كاش"]]) {
+        const b = el("button", "btn primary sub-method", name);
+        b.onclick = async () => {
+          chose = true;
+          b.disabled = true;
+          try {
+            const r = await api.subStart(t, key);
+            renderPay(r.req);
+          } catch (e) {
+            b.disabled = false;
+            toast(errorText(e));
+          }
+        };
+        row.append(b);
+      }
+      body.append(row);
+      const later = el("button", "btn", "بعدين");
+      later.onclick = close;
+      body.append(later);
+    };
+    const renderPay = (req) => {
+      body.replaceChildren();
+      body.append(el("div", "logo big", "ZINGO " + label));
+      body.append(el("p", "muted", "حوّل " + req.price + " ليرة سورية جديدة وابعتها بهالخطوات:"));
+      const box = el("div", "sub-box");
+      box.append(el("div", "sub-step", "١ · حوّل " + req.price + " ليرة جديدة عبر " + req.wallet_label));
+      if (req.wallet_no) box.append(el("div", "sub-num", "على الرقم: " + req.wallet_no));
+      else box.append(el("div", "small muted", "الإدارة لسا ما حددت رقم المحفظة — تواصل مع البوت."));
+      box.append(el("div", "sub-step", "٢ · حط الكود التالي مع الحوالة:"));
+      box.append(el("div", "sub-code", req.code));
+      const copy = el("button", "btn small", "انسخ الكود");
+      copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(req.code); toast("انسخ الكود ✅"); }
+        catch (e) { toast(req.code); }
+      };
+      box.append(copy);
+      body.append(box);
+      const txn = el("input", "sub-txn");
+      txn.placeholder = "رقم العملية";
+      txn.style.direction = "ltr";
+      body.append(txn);
+      const send = el("button", "btn primary", "قدّم الطلب");
+      send.onclick = async () => {
+        const v = txn.value.trim();
+        if (v.length < 4) return toast("اكتب رقم العملية.");
+        send.disabled = true;
+        send.textContent = "عم نرسل…";
+        try {
+          await api.subConfirm(req.id, v);
+          body.replaceChildren();
+          body.append(el("div", "logo big", "ZINGO " + label));
+          const done = el("div", "sub-box");
+          done.append(el("strong", null, "وصل طلبك ✅"));
+          done.append(el("div", "small muted", "الإدارة بتتأكد من الحوالة وبتفعّل اشتراكك. رح يوصلك إشعار أول ما يصير جاهز."));
+          done.append(el("div", "small", "رقم العملية: " + v + " · الكود: " + req.code));
+          body.append(done);
+          const ok = el("button", "btn primary", "تمام");
+          ok.onclick = close;
+          body.append(ok);
+        } catch (e) {
+          send.disabled = false;
+          send.textContent = "قدّم الطلب";
+          toast(errorText(e));
+        }
+      };
+      body.append(send);
+      const back = el("button", "btn", "رجوع");
+      back.onclick = () => { chose = false; renderHome(null); };
+      body.append(back);
+    };
+    renderHome(null);
+    api.subMine().then((d) => { if (!chose && body.isConnected && !body.querySelector(".sub-box")) renderHome(d); }).catch(() => {});
   });
 }
 
