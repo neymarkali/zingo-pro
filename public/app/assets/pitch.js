@@ -235,7 +235,7 @@ export function createPitch(canvas) {
       m.x = CX - 1.5; m.y = CY;
       ball.holder = m;
       ball.x = m.x + 1.35; ball.y = m.y + 0.5;
-      aiActAt = performance.now() + 700;
+      aiActAt = performance.now() + 1400;
     }
   }
 
@@ -289,10 +289,10 @@ export function createPitch(canvas) {
         ty = clamp(p.y + Math.sin(now * 0.0014 + p.ph) * 0.9 + (CY - p.y) * 0.07, 6, H - 6);
       }
       const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy) || 1;
-      const sp = p.role === "gk" ? 8.5 : ball.holder === p ? 11.5 : (p.role === "fwd" ? 15.5 : p.role === "mid" ? 14.5 : 13.5);
+      const sp = p.role === "gk" ? 5.8 : ball.holder === p ? 7.2 : (p.role === "fwd" ? 9.2 : p.role === "mid" ? 8.6 : 8.0);
       const want = d > 0.7 ? sp : 0;
       const dvx = want ? (dx / d) * want : 0, dvy = want ? (dy / d) * want : 0;
-      const a = Math.min(1, dt * 7);
+      const a = Math.min(1, dt * 5);
       p.vx += (dvx - p.vx) * a;
       p.vy += (dvy - p.vy) * a;
       p.x = clamp(p.x + p.vx * dt, 1.6, W - 1.6);
@@ -343,8 +343,7 @@ export function createPitch(canvas) {
     const t = h.team, dir = dirOf(t);
     const depth = dir > 0 ? h.x : W - h.x;
     const r = Math.random();
-    if (depth > 74 && r < 0.55) { startShot(h, t); return; }
-    if (r < 0.05 && depth > 55) { startShot(h, t); return; }
+    // لا تسديدات مصطنعة: التسديدات الحقيقية تأتي من أحداث المباراة (pitch.play)
     const mates = players.filter((p) => p.team === t && p !== h && p.role !== "gk");
     const cands = mates
       .map((p) => ({ p, s: dir * (p.x - h.x) + Math.random() * 22 - Math.hypot(p.x - h.x, p.y - h.y) * 0.35 }))
@@ -362,7 +361,7 @@ export function createPitch(canvas) {
     if (m.kind === "pass") {
       const p = m.inter || m.target;
       ball.holder = p;
-      aiActAt = now + (p.role === "gk" ? 950 : 420 + Math.random() * 560);
+      aiActAt = now + (p.role === "gk" ? 2400 : 2300 + Math.random() * 1500);
     } else if (m.kind === "shot") {
       const gk = m.gk;
       if (gk && gk.ov) gk.ov = null;
@@ -398,7 +397,7 @@ export function createPitch(canvas) {
         if (f) { ball.x = f.x; ball.y = f.y; }
         ball.loose = null;
         ball.holder = p;
-        aiActAt = now + (p.role === "gk" ? 850 : 420);
+        aiActAt = now + (p.role === "gk" ? 2400 : 2300);
       }
       return;
     }
@@ -410,7 +409,7 @@ export function createPitch(canvas) {
         if (d < bd) { bd = d; best = p; }
       }
       ball.holder = best;
-      aiActAt = now + 450 + Math.random() * 450;
+      aiActAt = now + 900 + Math.random() * 700;
       return;
     }
     const h = ball.holder;
@@ -418,7 +417,7 @@ export function createPitch(canvas) {
     ball.x = clamp(h.x + dir * 1.35, 1, W - 1);
     ball.y = clamp(h.y + 0.55 + Math.sin(now * 0.006 + h.ph) * 0.22, 1, H - 1);
     ball.h = 0;
-    ball.rot += dt * 3.6 * dir;
+    ball.rot += dt * 1.6 * dir;
     if (now >= aiActAt) {
       if (h.role === "gk") kickFromGK(h);
       else decideAction(h);
