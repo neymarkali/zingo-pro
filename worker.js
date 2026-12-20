@@ -929,7 +929,7 @@ async function pushOut(env, tg, kind, title, body) {
 // provider more than once per 55s for the same match, so opening the screen is cheap.
 const EPL_LEAGUE_ID = 33973;
 const LIVE_CACHE_MS = 20000;
-const LIVE_UPSTREAM_MS = 90000;
+const LIVE_UPSTREAM_MS = 120000;
 const liveSnap = new Map();   // matchId -> { t, data }
 const liveRaw = new Map();    // matchId -> { t, raw }
 let liveListCache = { t: 0, data: null };
@@ -1240,10 +1240,8 @@ async function persistLive(env, data, raw) {
   if (data.status === "live" || data.status === "ht") await liveEventAlerts(env, data).catch(() => {});
 }
 
-async function liveMatch(env, id) {
-  const c = liveSnap.get(id);
-  if (c && Date.now() - c.t < LIVE_CACHE_MS) return { data: c.data };
-  // SportScore first: free live score, minute, goals and cards (no daily quota)
+async function liveMatchSS(env, id) {
+  // SportScore: free, no daily quota — score, minute, goals and cards (no corners/shots).
   try {
     const row = await env.DB.prepare("SELECT id,league,home,away,kickoff FROM z_cmatches WHERE id=?").bind(Number(id)).first().catch(() => null);
     if (row && row.kickoff) {
@@ -1258,45 +1256,57 @@ async function liveMatch(env, id) {
         }
       }
     }
-  } catch (e) { /* keep the Highlightly path below */ }
-  const raw = await liveUpstream(env, id);
-  if (!raw || raw.error) {
-    // fallback to the last good snapshot so cards, corners and events stay on the pitch
+  } catch (e) { /* fall through */ }
+  return null;
+}
+async function liveMatch(env, id) {
+  const c = liveSnap.get(id);
+  if (c && Date.now() - c.t < LIVE_CACHE_MS) return { data: c.data };
+  // Highlightly first: richer data (goals, cards, shots, corners) when quota allows.
+  if (hasProvider(env)) {
     try {
-      const s = await env.DB.prepare("SELECT data FROM z_live_cache WHERE match_id=?").bind(Number(id)).first();
-      if (s && s.data) {
-        const data = JSON.parse(s.data);
-        const k = Number(data.kickoff) || 0;
-        if (k && ["live", "ht"].includes(data.status) && now() - k > 115 * 60) { data.status = "ft"; data.status_text = "انتهت المباراة"; }
-        else if (k && data.status === "upcoming" && now() >= k) { data.status = "live"; data.status_text = "مباشر"; }
-        data.updated_at = now();
+      const raw = await liveUpstream(env, id);
+      if (raw && !raw.error) {
+        const data = liveSnapshot(raw);
         liveSnap.set(id, { t: Date.now(), data });
+        await persistLive(env, data, raw);
         return { data };
       }
-    } catch (e) { /* ignore */ }
-    // fallback to the cached DB row so the pitch never says "no connection"
-    try {
-      const r = await env.DB.prepare("SELECT id,league,home,away,home_logo,away_logo,kickoff,state,hg,ag,clock FROM z_cmatches WHERE id=?").bind(id).first();
-      if (r) {
-        const st = inferLive(liveState(r.state), r.kickoff, now());
-        const data = {
-          ok: true, match_id: Number(r.id), league: (r.league || ""),
-          home: { name: arTeam(r.home), logo: r.home_logo || null, score: r.hg != null ? Number(r.hg) : 0 },
-          away: { name: arTeam(r.away), logo: r.away_logo || null, score: r.ag != null ? Number(r.ag) : 0 },
-          minute: r.clock != null ? Number(r.clock) : (["live", "ht"].includes(st.status) ? Math.max(0, Math.floor((now() - Number(r.kickoff)) / 60)) : null),
-          status: st.status, status_text: st.text, events: [], updated_at: now(),
-          provider_error: (raw && raw.error) || "provider",
-        };
-        liveSnap.set(id, { t: Date.now(), data });
-        return { data };
-      }
-    } catch (e) { /* ignore */ }
-    return { error: (raw && raw.error) || "provider", http: (raw && raw.http) };
+    } catch (e) { /* fall through to SportScore */ }
   }
-  const data = liveSnapshot(raw);
-  liveSnap.set(id, { t: Date.now(), data });
-  await persistLive(env, data, raw);
-  return { data };
+  // SportScore fallback (free, no quota): score, minute, goals and cards.
+  const ss = await liveMatchSS(env, id);
+  if (ss) return ss;
+  // fallback to the last good snapshot so cards, corners and events stay on the pitch
+  try {
+    const s = await env.DB.prepare("SELECT data FROM z_live_cache WHERE match_id=?").bind(Number(id)).first();
+    if (s && s.data) {
+      const data = JSON.parse(s.data);
+      const k = Number(data.kickoff) || 0;
+      if (k && ["live", "ht"].includes(data.status) && now() - k > 115 * 60) { data.status = "ft"; data.status_text = "انتهت المباراة"; }
+      else if (k && data.status === "upcoming" && now() >= k) { data.status = "live"; data.status_text = "مباشر"; }
+      data.updated_at = now();
+      liveSnap.set(id, { t: Date.now(), data });
+      return { data };
+    }
+  } catch (e) { /* ignore */ }
+  // fallback to the cached DB row so the pitch never says "no connection"
+  try {
+    const r = await env.DB.prepare("SELECT id,league,home,away,home_logo,away_logo,kickoff,state,hg,ag,clock FROM z_cmatches WHERE id=?").bind(id).first();
+    if (r) {
+      const st = inferLive(liveState(r.state), r.kickoff, now());
+      const data = {
+        ok: true, match_id: Number(r.id), league: (r.league || ""),
+        home: { name: arTeam(r.home), logo: r.home_logo || null, score: r.hg != null ? Number(r.hg) : 0 },
+        away: { name: arTeam(r.away), logo: r.away_logo || null, score: r.ag != null ? Number(r.ag) : 0 },
+        minute: r.clock != null ? Number(r.clock) : (["live", "ht"].includes(st.status) ? Math.max(0, Math.floor((now() - Number(r.kickoff)) / 60)) : null),
+        status: st.status, status_text: st.text, events: [], updated_at: now(),
+      };
+      liveSnap.set(id, { t: Date.now(), data });
+      return { data };
+    }
+  } catch (e) { /* ignore */ }
+  return { error: "provider", http: 502 };
 }
 async function liveList(env) {
   if (liveListCache.data && Date.now() - liveListCache.t < LIVE_CACHE_MS) return liveListCache.data;
@@ -1457,7 +1467,7 @@ async function liveTick(env) {
     `SELECT DISTINCT m.ext_id AS id FROM z_matches m JOIN z_rounds r ON r.id=m.round_id
       WHERE r.status='open' AND m.ext_id IS NOT NULL AND m.kickoff BETWEEN ? AND ?`
   ).bind(t - 150 * 60, t + 5 * 60).all().catch(() => ({ results: [] }))).results || [];
-  for (const r of rows.slice(0, 8)) await liveMatch(env, Number(r.id)).catch(() => {});
+  for (const r of rows.slice(0, 8)) await liveMatchSS(env, Number(r.id)).catch(() => {});
   const list = await ssList().catch(() => null);
   if (list && !list.error) await ssSyncRows(env, list.matches || []).catch(() => {});
 }

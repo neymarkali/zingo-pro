@@ -41,6 +41,7 @@ const S = {
   todayMatches: null,   // { leagues: [...] } from /live/today
   liveSubs: [],          // [{type,id,events}] notification subscriptions
   todayOpen: {},        // league id -> bool collapsed state
+  winnersOpen: {},      // match id -> bool (winning picks list open)
   todayOnlyLive: false, // «مباشر» filter: hide every match that is not in play
   liveReturnTab: "matches",
 };
@@ -897,9 +898,14 @@ function lpApply(c, d) {
   lpUpdatePickRow(c);
   const events = d.events || [];
   lpPaintStats(c, events);
+  if (!c.seenContent) c.seenContent = new Set();
   for (const ev of events) {
-    if (!ev || !ev.id || c.seen.has(ev.id)) continue;
-    c.seen.add(ev.id);
+    if (!ev) continue;
+    const cid = ev.id || (ev.type + "|" + ev.side + "|" + ev.minute + "|" + (ev.player || ev.text || ""));
+    const ckey = ev.type + "|" + ev.side + "|" + (ev.minute != null ? ev.minute : 0) + "|" + (ev.player || "");
+    if (c.seen.has(cid) || c.seenContent.has(ckey)) continue;
+    c.seen.add(cid);
+    c.seenContent.add(ckey);
     lpAddEventRow(c, ev);
     c.queue.push(ev);
   }
@@ -1722,15 +1728,24 @@ function winOptLabel(k, v, m) {
 }
 function winnersBox(m) {
   const box = el("div", "winners");
-  box.append(el("span", "cr-l", "🏆 التوقعات الرابحة عند اللاعبين"));
+  const open = !!S.winnersOpen[m.id];
+  const head = el("button", "cr-l winners-toggle", "🏆 التوقعات الرابحة عند اللاعبين");
+  head.type = "button";
+  const arrow = el("span", "winners-arrow", open ? "▾" : "▸");
+  head.append(arrow);
+  head.onclick = () => { S.winnersOpen[m.id] = !S.winnersOpen[m.id]; render(); };
+  box.append(head);
+  const list = el("div", "winners-list");
+  list.hidden = !open;
   for (const w of m.winners) {
     const row = el("div", "win-row");
     row.append(el("span", "win-name", w.name));
     const opts = el("span", "win-opts");
     for (const o of w.opts) opts.append(el("span", "win-chip ltr", winOptLabel(o.k, o.v, m)));
     row.append(opts);
-    box.append(row);
+    list.append(row);
   }
+  box.append(list);
   return box;
 }
 function openReasons(m) {

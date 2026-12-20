@@ -804,6 +804,14 @@ body {
 .cr-bar { display: flex; height: 6px; border-radius: 4px; overflow: hidden; margin: 5px 0 4px; background: rgba(255,255,255,0.08); gap: 1px; }
 .cr-seg.s1 { background: #4f8cff; } .cr-seg.sx { background: #e6bf4d; } .cr-seg.s2 { background: #ff7a7a; }
 .cr-legs { display: flex; gap: 10px; font-size: 10.5px; color: var(--mute); flex-wrap: wrap; }
+.winners { margin: 8px 0; }
+.winners-toggle { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; color: inherit; display: inline-flex; align-items: center; gap: 6px; }
+.winners-arrow { font-size: 12px; opacity: .7; }
+.winners-list[hidden] { display: none; }
+.win-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 11.5px; border-bottom: 1px solid var(--line); }
+.win-name { flex: 0 1 auto; font-weight: 700; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win-opts { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
+.win-chip { padding: 2px 7px; border-radius: 999px; font-size: 10.5px; background: rgba(74,222,128,0.14); border: 1px solid rgba(74,222,128,0.45); color: #86efac; }
 .reason-top { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 7px 0 2px; color: var(--text); }
 .rt-ic { font-size: 14px; }
 .rt-v { margin-inline-start: auto; color: var(--mute); font-size: 11px; }
