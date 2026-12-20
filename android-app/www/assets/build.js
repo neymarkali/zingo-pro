@@ -1,2 +1,2 @@
 /* نسخة التطبيق المثبّت. يكتبها الـworkflow مع كل بناء — لا تعدّلها يدوياً. */
-window.ZINGO_BUILD = { code: 141, name: "1.7.1" };
+window.ZINGO_BUILD = { code: 149, name: "1.9" };
