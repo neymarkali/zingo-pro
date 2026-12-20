@@ -9,3 +9,4 @@ __pycache__/
 .dev.vars
 .env.local
 google-services.json
+public/releases/
