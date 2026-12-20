@@ -2,8 +2,10 @@
 // Tiers: free | pro | vip. Points follow the agreed rules (see POINTS / settle()).
 import { CHALLENGE_SCHEMA, handleChallenge } from "./challenges.js";
 import { hl, syncFixtures, syncWeekStep, syncLiveDay, diagnoseLineups } from "./highlightly.js";
+import { ssList, ssDetail, ssTeam, ssStatus, ssMinute } from "./sportscore.js";
 import { emitWebhook } from "./webhooks.js";
 import { agentmailEnabled, agentInbox, sendAgentMail, handleAgentmailWebhook } from "./agentmail.js";
+import { emitLogmoth, logmothRequestId } from "./logmoth.js";
 
 const POINTS = { wdl: 2, btts: 1, cor: 1, car: 1, ex: 5, combo: 4 };
 const TOTAL_POINTS = [3, 2, 1]; // exact, off by 1, off by 2
@@ -16,9 +18,9 @@ const MATCH_LOCK_SECONDS = 30 * 60;
 // A round is over about two hours after its last kickoff.
 const ROUND_END_AFTER = 2 * 3600;
 // Automatic weekly rounds: one round opens every Saturday at ROUND_START_HOUR (Damascus time)
-// and lasts one full week. The next round opens on the next Saturday.
+// and lasts one full week. The next round opens on the next Saturday at midnight.
 const ROUND_TZ = 3 * 3600;
-const ROUND_START_HOUR = 12;
+const ROUND_START_HOUR = 0;
 const ROUND_WEEKDAY = 6; // 0 = Sunday, 6 = Saturday
 const ROUND_WEEK = 7 * 86400;
 const AUTO_ROUND_OPEN_WINDOW = 24 * 3600; // retry after the slot for one day, then wait for next Saturday
@@ -955,17 +957,19 @@ const parseMinute = (t) => {
 };
 const liveState = (desc) => {
   const d = String(desc || "").trim(), s = d.toLowerCase();
-  if (/half.?time/.test(s)) return { status: "ht", text: "نهاية الشوط الأول" };
-  if (/finished|full.?time|awarded/.test(s)) return { status: "ft", text: "انتهت المباراة" };
-  if (/not started|to be announced/.test(s)) return { status: "upcoming", text: "لم تبدأ" };
-  if (/postponed/.test(s)) return { status: "off", text: "مؤجلة" };
-  if (/cancelled|abandoned|suspended|interrupted/.test(s)) return { status: "off", text: "متوقفة" };
-  if (/first half/.test(s)) return { status: "live", text: "الشوط الأول" };
-  if (/second half/.test(s)) return { status: "live", text: "الشوط الثاني" };
-  if (/extra time/.test(s)) return { status: "live", text: "وقت إضافي" };
-  if (/penalt/.test(s)) return { status: "live", text: "ركلات جزاء" };
-  if (/break time/.test(s)) return { status: "live", text: "استراحة" };
-  if (/in progress|live/.test(s)) return { status: "live", text: "مباشر" };
+  // Old rows stored the Arabic text we show. Read those too, so a finished
+  // match is never marked live again.
+  if (/half.?time|بين الشوطين/.test(s)) return { status: "ht", text: "نهاية الشوط الأول" };
+  if (/finished|full.?time|awarded|انتهت|نهاية المباراة/.test(s)) return { status: "ft", text: "انتهت المباراة" };
+  if (/not started|to be announced|لم تبدأ/.test(s)) return { status: "upcoming", text: "لم تبدأ" };
+  if (/postponed|مؤجلة/.test(s)) return { status: "off", text: "مؤجلة" };
+  if (/cancelled|abandoned|suspended|interrupted|متوقفة|ملغاة/.test(s)) return { status: "off", text: "متوقفة" };
+  if (/first half|الشوط الأول/.test(s)) return { status: "live", text: "الشوط الأول" };
+  if (/second half|الشوط الثاني/.test(s)) return { status: "live", text: "الشوط الثاني" };
+  if (/extra time|وقت إضافي/.test(s)) return { status: "live", text: "وقت إضافي" };
+  if (/penalt|ركلات جزاء|ركلات ترجيح/.test(s)) return { status: "live", text: "ركلات جزاء" };
+  if (/break time|استراحة/.test(s)) return { status: "live", text: "استراحة" };
+  if (/in progress|live|مباشر/.test(s)) return { status: "live", text: "مباشر" };
   return { status: d ? "live" : "upcoming", text: d || "لم تبدأ" };
 };
 const inferLive = (st, kickoff, nowSec) => {
@@ -1014,11 +1018,11 @@ function liveEvents(raw, home, away) {
       type = "goal"; text = "هدف عكسي لـ " + name() + (player ? " — " + player : "");
     } else if (lt === "missed penalty") {
       type = "shot"; text = "ركلة جزاء لـ " + name() + (player ? " — " + player : "") + " (مهدرة)";
-    } else if (lt === "yellow card") {
+    } else if (lt.includes("yellow")) {
       type = "card"; text = "بطاقة صفراء لـ " + name() + (player ? " — " + player : "");
-    } else if (lt === "red card") {
+    } else if (lt.includes("red")) {
       type = "card"; text = "بطاقة حمراء لـ " + name() + (player ? " — " + player : "");
-    } else if (lt === "corner") {
+    } else if (lt.includes("corner")) {
       type = "corner"; text = "ركنية لـ " + name();
     } else if (lt === "var goal confirmed") {
       type = "var"; text = "فار: تأكيد الهدف";
@@ -1066,6 +1070,7 @@ function liveSnapshot(raw) {
     home: { name: arTeam(home.name), logo: home.logo || null, score: sc.hg != null ? sc.hg : 0 },
     away: { name: arTeam(away.name), logo: away.logo || null, score: sc.ag != null ? sc.ag : 0 },
     minute: clock, status: st.status, status_text: st.text, events, updated_at: now(),
+    kickoff: Math.floor(Date.parse(raw.date) / 1000) || null,
   };
 }
 async function liveUpstream(env, id) {
@@ -1128,11 +1133,147 @@ async function liveEventAlerts(env, snap) {
     for (const tg of recipients) await fcmPush(env, tg, title, body, "live", opts).catch(() => {});
   }
 }
+// ---------- SportScore: live scores, goals and cards (free, no key) ----------
+const ssMap = new Map(); // z_cmatches id -> { t, id } (its SportScore short match id)
+
+// Team name -> SportScore slug candidates ("Sevilla FC" -> "sevilla-fc", "sevilla").
+function ssSlugs(name) {
+  const base = String(name || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/&/g, " ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const out = [];
+  const add = (s) => { if (s && !out.includes(s)) out.push(s); };
+  add(base);
+  const drop = new Set(["fc", "cf", "sc", "ac", "afc", "club", "cd", "ud", "sv", "the"]);
+  const words = base.split("-").filter(Boolean);
+  const keep = words.filter((w) => !drop.has(w));
+  if (keep.length && keep.length < words.length) add(keep.join("-"));
+  return out;
+}
+
+// Find the SportScore match id of one of our matches (z_cmatches row) by teams + kickoff.
+async function ssIdFor(env, row) {
+  const key = Number(row.id);
+  const c = ssMap.get(key);
+  if (c && Date.now() - c.t < (c.id ? 300000 : 90000)) return c.id;
+  const ko = Number(row.kickoff) || 0;
+  const near = (x) => Math.abs(Math.floor(Date.parse(x.time) / 1000) - ko) < 6 * 3600;
+  const sameTeams = (x) => (sameName(x.home, row.home) && sameName(x.away, row.away)) || (sameName(x.home, row.away) && sameName(x.away, row.home));
+  const ok = (x) => near(x) && sameTeams(x);
+  let id = null;
+  const list = await ssList().catch(() => null);
+  if (list && !list.error) {
+    const hit = (list.matches || []).find(ok);
+    if (hit && hit._id) id = hit._id;
+  }
+  // not in the live/next page: look at the team pages (home team, then away team)
+  if (!id) {
+    for (const name of [row.home, row.away]) {
+      for (const slug of ssSlugs(name).slice(0, 2)) {
+        const r = await ssTeam(slug, 20).catch(() => null);
+        if (!r || r.error || !r.team) continue;
+        const hit = (r.matches || []).find(ok);
+        if (hit && hit._id) id = hit._id;
+        break; // this slug is a real team page, so the other spellings are not needed
+      }
+      if (id) break;
+    }
+  }
+  ssMap.set(key, { t: Date.now(), id });
+  return id;
+}
+
+// Build the live snapshot the app expects from a SportScore match detail.
+function ssSnapshot(m, ourId) {
+  const st = ssStatus(m);
+  const H = arTeam(m.home), A = arTeam(m.away);
+  const minute = st.status === "upcoming" ? null : ssMinute(m);
+  const events = [];
+  for (const x of m.incidents || []) {
+    const t = String(x.type || ""), tl = t.toLowerCase();
+    const side = x.side === "away" ? "away" : "home";
+    const team = side === "home" ? H : A;
+    const player = String(x.player || "").trim();
+    let type = null, text = "";
+    if (x.is_goal || /\bgoal\b/.test(tl)) {
+      type = "goal";
+      if (/own/.test(tl)) text = "هدف عكسي لـ " + team;
+      else if (/penalt/.test(tl)) text = "هدف لـ " + team + " (ركلة جزاء)";
+      else text = "هدف لـ " + team;
+      if (player && !/own/.test(tl)) text += " — " + player;
+    } else if (x.is_card || /card/.test(tl)) {
+      type = "card";
+      text = (/red/.test(tl) ? "بطاقة حمراء" : "بطاقة صفراء") + " — " + team + (player ? " — " + player : "");
+    } else if (/corner/.test(tl)) {
+      type = "corner";
+      text = "ركنية لـ " + team;
+    }
+    if (!type) continue;
+    events.push({ id: "s" + hashKey(["ss", m.id, x.time, t, side, player].join("|")), minute: x.time != null ? Number(x.time) : 0, type, side, team, player, text });
+  }
+  events.sort((a, b) => a.minute - b.minute);
+  const num = (v) => (v === "" || v == null ? 0 : Number(v) || 0);
+  return {
+    ok: true, match_id: ourId, league: m.competition || "",
+    home: { name: H, logo: m.home_logo || null, score: num(m.home_score) },
+    away: { name: A, logo: m.away_logo || null, score: num(m.away_score) },
+    minute, status: st.status, status_text: st.text, events,
+    kickoff: Math.floor(Date.parse(m.time) / 1000) || null, updated_at: now(), source: "sportscore",
+  };
+}
+
+// Save a snapshot (cache + z_cmatches row) and send goal/card alerts for new events.
+async function persistLive(env, data, raw) {
+  // keep the full snapshot (with events) so the pitch still shows cards and corners
+  // when the provider is busy or out of quota
+  try {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_live_cache (match_id INTEGER PRIMARY KEY, data TEXT, updated_at INTEGER)").run();
+    await env.DB.prepare("INSERT INTO z_live_cache (match_id,data,updated_at) VALUES (?,?,?) ON CONFLICT(match_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at")
+      .bind(Number(data.match_id), JSON.stringify(data), now()).run();
+  } catch (e) { /* best effort */ }
+  // persist the live score/state so the matches list (which reads z_cmatches) stays current
+  try {
+    const src = String((raw && raw.state && raw.state.description) || "").trim();
+    const canon = { ft: "Finished", ht: "Half Time", upcoming: "Not started", off: "Postponed", live: "Live" };
+    await env.DB.prepare("UPDATE z_cmatches SET hg=?,ag=?,state=?,clock=?,updated_at=? WHERE id=?")
+      .bind(data.home.score, data.away.score, src || canon[data.status] || data.status, data.minute != null ? Number(data.minute) : null, now(), Number(data.match_id)).run();
+  } catch (e) { /* best effort */ }
+  if (data.status === "live" || data.status === "ht") await liveEventAlerts(env, data).catch(() => {});
+}
+
 async function liveMatch(env, id) {
   const c = liveSnap.get(id);
   if (c && Date.now() - c.t < LIVE_CACHE_MS) return { data: c.data };
+  // SportScore first: free live score, minute, goals and cards (no daily quota)
+  try {
+    const row = await env.DB.prepare("SELECT id,league,home,away,kickoff FROM z_cmatches WHERE id=?").bind(Number(id)).first().catch(() => null);
+    if (row && row.kickoff) {
+      const ssId = await ssIdFor(env, row);
+      if (ssId) {
+        const det = await ssDetail(ssId);
+        if (!det.error) {
+          const data = ssSnapshot(det.match, Number(id));
+          liveSnap.set(id, { t: Date.now(), data });
+          await persistLive(env, data, null);
+          return { data };
+        }
+      }
+    }
+  } catch (e) { /* keep the Highlightly path below */ }
   const raw = await liveUpstream(env, id);
   if (!raw || raw.error) {
+    // fallback to the last good snapshot so cards, corners and events stay on the pitch
+    try {
+      const s = await env.DB.prepare("SELECT data FROM z_live_cache WHERE match_id=?").bind(Number(id)).first();
+      if (s && s.data) {
+        const data = JSON.parse(s.data);
+        const k = Number(data.kickoff) || 0;
+        if (k && ["live", "ht"].includes(data.status) && now() - k > 115 * 60) { data.status = "ft"; data.status_text = "انتهت المباراة"; }
+        else if (k && data.status === "upcoming" && now() >= k) { data.status = "live"; data.status_text = "مباشر"; }
+        data.updated_at = now();
+        liveSnap.set(id, { t: Date.now(), data });
+        return { data };
+      }
+    } catch (e) { /* ignore */ }
     // fallback to the cached DB row so the pitch never says "no connection"
     try {
       const r = await env.DB.prepare("SELECT id,league,home,away,home_logo,away_logo,kickoff,state,hg,ag,clock FROM z_cmatches WHERE id=?").bind(id).first();
@@ -1144,6 +1285,7 @@ async function liveMatch(env, id) {
           away: { name: arTeam(r.away), logo: r.away_logo || null, score: r.ag != null ? Number(r.ag) : 0 },
           minute: r.clock != null ? Number(r.clock) : (["live", "ht"].includes(st.status) ? Math.max(0, Math.floor((now() - Number(r.kickoff)) / 60)) : null),
           status: st.status, status_text: st.text, events: [], updated_at: now(),
+          provider_error: (raw && raw.error) || "provider",
         };
         liveSnap.set(id, { t: Date.now(), data });
         return { data };
@@ -1153,7 +1295,7 @@ async function liveMatch(env, id) {
   }
   const data = liveSnapshot(raw);
   liveSnap.set(id, { t: Date.now(), data });
-  if (data.status === "live" || data.status === "ht") await liveEventAlerts(env, data).catch(() => {});
+  await persistLive(env, data, raw);
   return { data };
 }
 async function liveList(env) {
@@ -1213,7 +1355,7 @@ async function liveToday(env) {
   try {
     const last = await env.DB.prepare("SELECT v FROM z_meta WHERE k='live_today_sync'").first().catch(() => null);
     const at = last && last.v ? Number(last.v) : 0;
-    if (!at || now() - at > 900) {
+    if (!at || now() - at > 1800) {
       await syncLiveDay(env).catch(() => {});
       await env.DB.prepare("INSERT INTO z_meta (k,v) VALUES ('live_today_sync',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
         .bind(String(now())).run().catch(() => {});
@@ -1247,10 +1389,12 @@ async function liveToday(env) {
     const isEu = EU.has(cc);
     const isUefa = /champions|europa|conference/i.test(league);
     const isCup = /cup|copa|coupe|pokal|coppa|beker|trophy/i.test(league);
-    const blockedLeague = /(women|feminine|friendl|reserve|youth|\bu\d|second|division|international cup|league (one|two)|birinci|dəstə|super cup|asean|liga \d|\d\. ?lig)/i;
+    const blockedLeague = /(women|feminine|feminino|frauen|friendl|reserve|youth|\bu\d|second|division|international cup|league (one|two)|birinci|dəstə|super cup|asean|liga \d|\d\. ?lig)/i;
     if (blockedLeague.test(league)) continue;
-    if (!isEu && cc !== "WORLD") continue;
-    if (cc === "WORLD" && !isUefa) continue;
+    // Show every real league (European, Arab, Gulf, African, Asian, ...). The EU-only
+    // filter used to hide the matches the Arabic audience cares about (Saudi Pro League,
+    // AFC Champions League, Iraqi/Qatari/Gulf leagues, ...), so drop it and rely on
+    // blockedLeague + the match's own status to keep the list clean.
     const key = r.league_id != null ? String(r.league_id) : league;
     if (!groups.has(key)) groups.set(key, { id: key, name: league, name_ar: LEAGUE_AR[league] || league, matches: [], first: Number(r.kickoff) });
     const g = groups.get(key);
@@ -1269,16 +1413,53 @@ async function liveToday(env) {
       minute: r.clock != null ? Number(r.clock) : null,
     });
   }
-  const leagues = [...groups.values()].sort((a, b) => a.first - b.first);
+  // Merge groups that share the same display name (e.g. a league whose provider
+  // returned several ids) so the same competition does not appear twice.
+  const merged = new Map();
+  for (const g of groups.values()) {
+    const key = g.name_ar || g.name;
+    if (merged.has(key)) {
+      const m = merged.get(key);
+      m.matches = m.matches.concat(g.matches);
+      if (g.first < m.first) m.first = g.first;
+    } else {
+      merged.set(key, { ...g, matches: [...g.matches] });
+    }
+  }
+  const leagues = [...merged.values()].sort((a, b) => a.first - b.first);
   return { ok: true, leagues, updated_at: now() };
 }
-// Existing cron calls this so predicted live matches still send goal alerts without the screen open.
+// Bulk refresh of today's rows from the SportScore list (one cached call): state, minute, score.
+async function ssSyncRows(env, matches) {
+  const live = (matches || []).filter((m) => ["live", "ht"].includes(ssStatus(m).status));
+  if (!live.length) return;
+  const times = live.map((m) => Math.floor(Date.parse(m.time) / 1000) || 0).filter(Boolean);
+  if (!times.length) return;
+  const a = Math.min(...times) - 3600, b = Math.max(...times) + 3600;
+  const rows = (await env.DB.prepare("SELECT id,home,away,kickoff FROM z_cmatches WHERE kickoff BETWEEN ? AND ?").bind(a, b).all().catch(() => ({ results: [] }))).results || [];
+  for (const m of live) {
+    const ko = Math.floor(Date.parse(m.time) / 1000) || 0;
+    const row = rows.find((r) => Math.abs(Number(r.kickoff) - ko) < 6 * 3600 && sameName(r.home, m.home) && sameName(r.away, m.away));
+    if (!row) continue;
+    const st = ssStatus(m);
+    const num = (v) => (v === "" || v == null ? null : Number(v));
+    await env.DB.prepare("UPDATE z_cmatches SET hg=COALESCE(?,hg), ag=COALESCE(?,ag), state=?, clock=?, updated_at=? WHERE id=?")
+      .bind(num(m.home_score), num(m.away_score), st.status === "ht" ? "Half Time" : "Live", ssMinute(m), now(), row.id).run().catch(() => {});
+  }
+}
+
+// Cron: refresh every match in play (open rounds, kickoff in the last ~2.5h) through
+// liveMatch (SportScore first, then Highlightly) so goal and card alerts go out even
+// when nobody has the live screen open. Costs a few SportScore calls, no Highlightly quota.
 async function liveTick(env) {
-  if (!env.HIGHLIGHTLY_KEY) return;
-  const list = await liveList(env).catch(() => null);
-  if (list && !list.error) for (const m of list.matches || []) await liveMatch(env, m.id).catch(() => {});
-  const today = await liveToday(env).catch(() => null);
-  if (today && !today.error) for (const lg of (today.leagues || [])) for (const m of (lg.matches || [])) if (["live", "ht"].includes(m.status)) await liveMatch(env, m.id).catch(() => {});
+  const t = now();
+  const rows = (await env.DB.prepare(
+    `SELECT DISTINCT m.ext_id AS id FROM z_matches m JOIN z_rounds r ON r.id=m.round_id
+      WHERE r.status='open' AND m.ext_id IS NOT NULL AND m.kickoff BETWEEN ? AND ?`
+  ).bind(t - 150 * 60, t + 5 * 60).all().catch(() => ({ results: [] }))).results || [];
+  for (const r of rows.slice(0, 8)) await liveMatch(env, Number(r.id)).catch(() => {});
+  const list = await ssList().catch(() => null);
+  if (list && !list.error) await ssSyncRows(env, list.matches || []).catch(() => {});
 }
 function liveJson(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -1348,6 +1529,28 @@ async function getRound(env, user, tier, roundId) {
     } catch (e) { /* live state is optional */ }
   }
   const settled = r.status === "settled";
+  // After a match finishes, every player can see the other players' picks for it,
+  // but only the options that won. Lost picks stay private.
+  const finished = ms.filter((m) => m.hg != null && m.ag != null);
+  const winMap = new Map();
+  if (finished.length) {
+    const admins = adminIds(env);
+    const ids = finished.map((m) => Number(m.id));
+    const ph = ids.map(() => "?").join(",");
+    const rows = (await env.DB.prepare(
+      "SELECT p.match_id, p.tg, p.wdl, p.btts, p.cor, p.car, p.dc, p.combo, p.ex_h, p.ex_a, pl.name, pl.emblem FROM z_picks p LEFT JOIN z_players pl ON pl.tg=p.tg WHERE p.match_id IN (" + ph + ") ORDER BY COALESCE(p.points,0) DESC, p.saved_at"
+    ).bind(...ids).all()).results || [];
+    const byId = new Map(finished.map((m) => [Number(m.id), m]));
+    for (const p of rows) {
+      if (String(p.tg) === String(user.id) || admins.has(String(p.tg))) continue;
+      const m = byId.get(Number(p.match_id));
+      const opts = winningOpts(m, p);
+      if (!opts.length) continue;
+      const arr = winMap.get(Number(m.id)) || [];
+      arr.push({ name: p.name || "لاعب", emblem: p.emblem == null ? 0 : Number(p.emblem), opts });
+      winMap.set(Number(m.id), arr);
+    }
+  }
   // share of players who picked each option (only counts saved picks)
   const shareOf = async (matchId) => {
     const rows = (await env.DB.prepare("SELECT wdl, btts, cor, car, combo FROM z_picks WHERE match_id=?").bind(matchId).all()).results || [];
@@ -1377,9 +1580,13 @@ async function getRound(env, user, tier, roundId) {
     ).bind(r.id).first();
     if (top) champion = { name: top.name || "لاعب", points: Number(top.pts) || 0 };
   }
+  // number of real participants in this round (excludes admins); shown on the round panel
+  const partRows = (await env.DB.prepare("SELECT tg FROM z_picks WHERE round_id=?1 UNION SELECT tg FROM z_totals WHERE round_id=?1").bind(r.id).all()).results || [];
+  const admins2 = adminIds(env);
+  const playersCount = partRows.filter((x) => !admins2.has(String(x.tg))).length;
   return json({
     ok: true,
-    round: { id: r.id, tier: r.tier, title: r.title, lock_at: roundLock, ends_at: endsAt, status: r.status, locked: now() >= roundLock, total_goals: settled ? r.total_goals : null, next_start: settled ? nextRoundSlot(now()) : null, champion },
+    round: { id: r.id, tier: r.tier, title: r.title, lock_at: roundLock, ends_at: endsAt, status: r.status, locked: now() >= roundLock, total_goals: settled ? r.total_goals : null, next_start: settled ? nextRoundSlot(now()) : null, champion, players: playersCount },
     double: dbl ? { match_id: dbl.match_id, announced_at: dbl.announced_at } : null,
     matches: await Promise.all(ms.map(async (m) => {
       const closed = settled || matchLocked(m);
@@ -1389,6 +1596,8 @@ async function getRound(env, user, tier, roundId) {
         double: !!dbl && Number(dbl.match_id) === Number(m.id),
         // the crowd is shown only after your own pick is saved, and frozen once the match closes
         share: closed || byMatch[m.id] ? await shareOf(m.id) : null,
+        // winning picks of the other players, only once the match has a final result
+        winners: m.hg != null && m.ag != null ? (winMap.get(Number(m.id)) || []) : null,
         top_reason: closed ? await topReason(env, m.id) : null,
         points: tier === "vip" && m.ph ? dynPoints(m) : null,
         result: m.hg != null && m.ag != null ? { hg: m.hg, ag: m.ag, corners: m.corners, cards: m.cards, scored: !!m.scored } : null,
@@ -1403,6 +1612,26 @@ async function getRound(env, user, tier, roundId) {
     total: tot || null,
     boost_used: picks.some((p) => p.boost),
   });
+}
+// The options of one saved pick that were correct for a finished match.
+// Only winning options are returned: a lost pick stays private.
+function winningOpts(m, p) {
+  if (!m || m.hg == null || m.ag == null) return [];
+  const hg = Number(m.hg), ag = Number(m.ag);
+  const res = hg > ag ? "1" : hg < ag ? "2" : "X";
+  const both = hg > 0 && ag > 0;
+  const opts = [];
+  if (p.ex_h != null) {
+    if (Number(p.ex_h) === hg && Number(p.ex_a) === ag) opts.push({ k: "ex", v: hg + "-" + ag });
+    return opts;
+  }
+  if (p.wdl && p.wdl === res) opts.push({ k: "wdl", v: p.wdl });
+  if (p.dc && String(p.dc).includes(res)) opts.push({ k: "dc", v: p.dc });
+  if (p.btts && (p.btts === "y") === both) opts.push({ k: "btts", v: p.btts });
+  if (p.combo && !p.wdl && !p.btts && p.combo[0] === res && (p.combo[1] === "Y") === both) opts.push({ k: "combo", v: p.combo });
+  if (p.cor && m.corners != null && m.cor_line != null && (p.cor === "o") === (Number(m.corners) > Number(m.cor_line))) opts.push({ k: "cor", v: p.cor });
+  if (p.car && m.cards != null && m.car_line != null && (p.car === "o") === (Number(m.cards) > Number(m.car_line))) opts.push({ k: "car", v: p.car });
+  return opts;
 }
 function pickOut(p) {
   // combo is a single, self-contained pick: it always clears the old wdl/btts
@@ -1508,7 +1737,7 @@ const WALLETS = { syriatel: "سيرياتل كاش", sham: "شام كاش" };
 // first match of the round by kickoff. Points only, never money.
 const DOUBLE_LEAD = 6 * 3600;
 const NOTIF_KINDS = ["round", "sub", "wheel", "claim", "lock", "double", "overtake", "duel", "league"];
-const FREE_PRIZES = ["🥇 اشتراك VIP إضافي + ٢٥٠ ليرة سورية", "🥈 ٢٥٠ ليرة سورية", "🥉 اشتراك PRO مجاناً"];
+const FREE_PRIZES = ["🥇 ٢٥ ألف ليرة سورية + اشتراك PRO لأسبوع", "🥈 ٢٥ ألف ليرة سورية", "🥉 اشتراك PRO"];
 function prizeLines(tier, prizes, players) {
   const money = (p) => (players && Number.isFinite(Number(p)) ? Math.round(Number(p)) : 0);
   const withMoney = (label, p) => (players ? label + " · " + money(p) + " ليرة سورية" : label);
@@ -2640,7 +2869,17 @@ async function wheelState(env, tg) {
   return { spins };
 }
 
+// Admin switch: the z_meta row wheel_off=1 closes the wheel (GET and spin both fail,
+// so the icon hides on every client, old APKs included). Delete the row to open it again.
+async function wheelLocked(env) {
+  try {
+    const r = await env.DB.prepare("SELECT v FROM z_meta WHERE k='wheel_off'").first();
+    return !!(r && r.v && String(r.v) !== "0");
+  } catch (e) { return false; }
+}
+
 async function wheelGet(env, user, tier) {
+  if (await wheelLocked(env)) return fail("wheel_off", 403);
   const t = tier === "pro" || tier === "vip" ? tier : "free";
   const prizes = wheelPrizes(t);
   const st = await wheelState(env, user.id);
@@ -2663,6 +2902,7 @@ async function wheelPrize(env, tg, key) {
 }
 
 async function wheelSpin(env, user, tier) {
+  if (await wheelLocked(env)) return fail("wheel_off", 403);
   const t = tier === "pro" || tier === "vip" ? tier : "free";
   const prizes = wheelPrizes(t);
   const st = await wheelState(env, user.id);
@@ -3238,6 +3478,29 @@ async function hlResultOf(env, m) {
   return { found: true, hg: done ? Number(cm.hg) : null, ag: done ? Number(cm.ag) : null };
 }
 
+// football-data.org final score for a ZINGO match when Highlightly has none yet
+// (match not over, or its daily limit is used up). Matched by teams + kickoff,
+// because a stored ext_id is a Highlightly id, not a football-data id.
+async function fdoResultOf(env, m) {
+  if (!env.FOOTBALL_DATA_ORG_TOKEN) return null;
+  const ko = Number(m.kickoff) || 0;
+  if (!ko) return null;
+  const day = new Date(ko * 1000).toISOString().slice(0, 10);
+  for (const comp of Object.keys(FD_CODE)) {
+    const r = await fdo(env, `/competitions/${FD_CODE[comp]}/matches?dateFrom=${day}&dateTo=${day}`);
+    if (r.error) continue;
+    const hit = (r.data.matches || []).find((x) => {
+      const h = x.homeTeam || {}, a = x.awayTeam || {};
+      return Math.abs(Date.parse(x.utcDate) / 1000 - ko) < 6 * 3600 && sameName(h.shortName || h.name, m.home) && sameName(a.shortName || a.name, m.away);
+    });
+    if (!hit) continue;
+    const ft = hit.score && hit.score.fullTime;
+    if (hit.status === "FINISHED" && ft && ft.home != null && ft.away != null) return { hg: Number(ft.home), ag: Number(ft.away) };
+    return null; // found the match, still not finished
+  }
+  return null;
+}
+
 async function autoResults(env, { force = false, limit = 8 } = {}) {
   if (!env.FOOTBALL_DATA_ORG_TOKEN && !env.HIGHLIGHTLY_KEY) return { error: "no_provider" };
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS z_meta (k TEXT PRIMARY KEY, v TEXT)").run();
@@ -3254,9 +3517,14 @@ async function autoResults(env, { force = false, limit = 8 } = {}) {
   for (const m of due) {
     let hg = null, ag = null;
     const hl = await hlResultOf(env, m);
-    if (hl && hl.found) {
-      if (hl.hg == null) continue; // Highlightly knows the match, still not finished
+    if (hl && hl.found && hl.hg != null) {
       hg = hl.hg; ag = hl.ag;
+    } else if (hl && hl.found) {
+      // Highlightly knows the match but has no final score yet (not over, or its
+      // daily limit is used up): ask football-data.org before giving up.
+      const f = await fdoResultOf(env, m);
+      if (!f) continue;
+      hg = f.hg; ag = f.ag;
     } else {
       const extId = await providerIdFor(env, m);
       if (!extId) continue;
@@ -3460,6 +3728,28 @@ async function handleTelegram(request, env) {
         }
         await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم إرسال الأكواد إلى " + sent + " مستخدم." });
       }
+    } else if (text.startsWith("/broadcastapk") || text.startsWith("/broadcastapp")) {
+      if (!adminIds(env).has(fromId)) {
+        await tgCall(env, "sendMessage", { chat_id: chat, text: "⛔ هذا الأمر مخصص للإدارة فقط." });
+      } else {
+        const info = await appVersionInfo(env);
+        const url = info.url;
+        if (!url) {
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "❌ ما في رابط APK. استخدم /setapk أولاً." });
+        } else {
+          const line = info.code ? ("\nالنسخة " + info.code + (info.size_mb ? " — " + info.size_mb + " ميغا" : "")) : "";
+          const msg = "📱 تحميل تطبيق ZINGO (APK):" + line + "\n<code>" + url + "</code>\n\n⚠️ لازم تحدّث التطبيق للنسخة الأخيرة.\nيثبّت فوق النسخة القديمة — بدون حذف وبدون ما تخسر حسابك.";
+          const ids = new Set();
+          try { const rows = await env.DB.prepare("SELECT tg FROM z_contacts").all(); for (const r of (rows && rows.results) || []) if (r && r.tg) ids.add(String(r.tg)); } catch (e) {}
+          try { const rows = await env.DB.prepare("SELECT tg FROM z_players").all(); for (const r of (rows && rows.results) || []) if (r && r.tg) ids.add(String(r.tg)); } catch (e) {}
+          let sent = 0;
+          for (const id of ids) {
+            const r = await tgCall(env, "sendMessage", { chat_id: id, text: msg, parse_mode: "HTML", reply_markup: { inline_keyboard: [[{ text: "⬇️ تحميل APK", url: url }]] } });
+            if (r && r.ok) sent++;
+          }
+          await tgCall(env, "sendMessage", { chat_id: chat, text: "✅ تم إرسال رابط APK إلى " + sent + " مستخدم." });
+        }
+      }
     } else if (/^\/(codes|bets|tips)\b/i.test(text)) {
       const msg = formatBetCodes(await getBetCodes(env));
       await tgCall(env, "sendMessage", { chat_id: chat, text: msg, parse_mode: "HTML" });
@@ -3472,7 +3762,7 @@ async function handleTelegram(request, env) {
         const line = info.code ? "\nالنسخة " + info.code + (info.size_mb ? " — " + info.size_mb + " ميغا" : "") : "";
         await tgCall(env, "sendMessage", {
           chat_id: chat,
-          text: "📱 تحميل تطبيق ZINGO (APK):" + line + "\n<code>" + url + "</code>\n\nيثبّت فوق النسخة القديمة — بدون حذف وبدون ما تخسر حسابك.",
+          text: "📱 تحميل تطبيق ZINGO (APK):" + line + "\n<code>" + url + "</code>\n\n⚠️ لازم تحدّث التطبيق للنسخة الأخيرة.\nيثبّت فوق النسخة القديمة — بدون حذف وبدون ما تخسر حسابك.",
           parse_mode: "HTML",
           reply_markup: { inline_keyboard: [[{ text: "⬇️ تحميل APK", url: url }]] },
         });
@@ -3605,7 +3895,7 @@ export default {
       try {
         const lastSync = await env.DB.prepare("SELECT v FROM z_meta WHERE k='hl_sync'").first().catch(() => null);
         const at = lastSync && lastSync.v ? Number(JSON.parse(lastSync.v).at) || 0 : 0;
-        if (now() - at > 6 * 3600) await syncFixtures(env, 3, 1);
+        if (now() - at > 12 * 3600) await syncFixtures(env, 3, 1);
       } catch (e) { console.error("fixtures sync", e); }
       // Live matches: while an open round has a match in play (or just kicked off and
       // not finished), refresh today's fixtures once per cron run for state, minute and score.
@@ -3622,9 +3912,9 @@ export default {
           }
         }
       } catch (e) { console.error("live sync", e); }
-      // live pitch: refresh EPL live snapshots and send goal alerts for predicted matches
-      try { await liveTick(env); } catch (e) { console.error("live tick", e); }
     }
+    // live: SportScore snapshots + goal/card alerts for matches in play (no key needed)
+    try { await liveTick(env); } catch (e) { console.error("live tick", e); }
     const run = autoResults(env, { force: true, limit: 10 }).catch((e) => console.error("auto results", e));
     if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(run);
     await run;
@@ -3916,6 +4206,13 @@ export default {
       return fail("not_found", 404);
     } catch (e) {
       console.error("api error", e);
+      // Logmoth is opt-in and server-only; the summary rides on ctx.waitUntil().
+      emitLogmoth(env, ctx, {
+        request_id: logmothRequestId(request),
+        level: "error",
+        status: 500,
+        error: "server_error",
+      });
       return fail("server_error", 500);
     }
   },

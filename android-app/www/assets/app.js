@@ -3,6 +3,12 @@ import { API_BASE, ApiError, adoptToken, adminPass, api, errorText, load, otherA
 import { openAdminScreen } from "./admin.js";
 import { mountChallenge } from "./challenge.js";
 import { createPitch } from "./pitch.js";
+import { ziEl, hydrateIcons } from "./zicons.js";
+import { motion } from "./motion.js";
+import { initTierSwitch, syncTierSwitch, observeAccess } from "./tier-switch.js";
+import { staggerTop3 } from "./premium.js";
+
+hydrateIcons(document);
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -443,7 +449,7 @@ setTimeout(hideBoot, 6000); // never let a slow network trap the user on the spl
 function net(on) {
   const n = $("#net");
   n.className = "pill net " + (on ? "on" : "off");
-  n.textContent = on ? "متصل" : "بدون إنترنت";
+  n.innerHTML = '<i class="net-dot"></i><span>' + (on ? "متصل" : "بدون إنترنت") + "</span>";
 }
 
 /* ---------- data ---------- */
@@ -452,10 +458,7 @@ async function boot() {
   try {
     const p = new URLSearchParams(location.search);
     const s = p.get("s"), tr = p.get("tier");
-    if (tr && ["free", "pro", "vip"].includes(tr)) {
-      S.tier = tr;
-      document.querySelectorAll(".tier").forEach((x) => x.classList.toggle("on", x.dataset.tier === tr));
-    }
+    if (tr && ["free", "pro", "vip"].includes(tr)) S.tier = tr;
     if (s && ["matches", "ranking", "champions", "me", "challenge", "live"].includes(s)) {
       S.tab = s;
       document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === s));
@@ -467,6 +470,10 @@ async function boot() {
     S.me = me;
     net(true);
     hideBoot();
+    // a deep link can never open a tier the backend did not grant
+    if (!tierOpen(S.tier)) S.tier = "free";
+    try { document.documentElement.dataset.tier = S.tier || "free"; } catch (e) {}
+    syncTierSwitch(tierState());
     if (!me.consent_ok || !me.player) { hideBoot(); return showOnboard(me); }
     if (!me.poll_voted) { hideBoot(); return showPollGate(me); }
     await enterApp();
@@ -534,7 +541,17 @@ function showPollGate(me) {
 }
 
 async function refresh(silent) {
+  // do not re-render / re-fetch while a tier transition is animating,
+  // unless the transition itself is performing the content switch (enterWorld)
+  try {
+    const transitioning = !!window.__zingoTierTransitioning;
+    const byEnter = !!window.__zingoTierTransitionEnter;
+    if (transitioning && !byEnter) { console.info("[ZINGO-DEBUG] refresh skipped (transitioning)"); return; }
+  } catch (e) { /* ignore */ }
   if (!silent) net(navigator.onLine);
+  // read fresh entitlement first, so an expired tier never fires a 403 request
+  if (S.me) await checkAccess(false);
+  S.stale = false;
   if (!tierOpen(S.tier)) { S.round = null; S.ranking = null; render(); return; }
   const tasks = [];
   tasks.push(load("round:" + S.tier, () => api.round(S.tier)).then((r) => { S.round = r.data; if (r.stale) S.stale = true; S.liveAt = Math.floor(Date.now() / 1000); }));
@@ -581,6 +598,7 @@ async function refresh(silent) {
       store.set("round-notif", { title: round.title, goals: round.total_goals });
     }
   }
+  syncTierSwitch(tierState());
 }
 
 /* ---------- phone login: the 6-digit code arrives on Telegram ---------- */
@@ -696,9 +714,18 @@ function showOnboard(me) {
 }
 
 /* ---------- screens ---------- */
+function motionKey() {
+  const v = S.visit || 0;
+  if (S.tab === "ranking") return `rank:${S.tier}:${S.rankView}:${v}:${(S.ranking && S.ranking.round_id) || ""}:${((S.ranking && S.ranking.rows) || []).length}`;
+  if (S.tab === "competitions") { const r = S.round && S.round.round; return `comp:${S.tier}:${v}:${r ? r.id : ""}:${((S.round && S.round.matches) || []).length}`; }
+  if (S.tab === "matches") { const lgs = (S.todayMatches && S.todayMatches.leagues) || []; return `today:${S.tier}:${v}:${lgs.length}:${S.todayOnlyLive ? 1 : 0}`; }
+  if (S.tab === "live") return `live:${S.tier}:${v}:${S.liveMatchId == null ? "list" : "m" + S.liveMatchId}`;
+  return `${S.tab}:${S.tier}:${v}`;
+}
 function render() {
   syncAdminBtn();
   if (S.tab !== "competitions") stopLiveReload();
+  if (S.tab !== "matches") stopTodayReload();
   if (S.tab !== "live") stopLivePitch();
   const screen = $("#screen");
   // «حسابي»، «التحدي» و«المباشر» ما بيستنوا جولة: بيبينوا حتى قبل ما تنزل المباريات
@@ -715,6 +742,7 @@ function render() {
   if (S.tab === "challenge") mountChallenge(screen, { toast });
   if (S.tab === "live") renderLive(screen);
   if (S.tab === "me") renderMe(screen);
+  if (screen.children.length) { const mk = motionKey(); motion.enter(screen, mk); staggerTop3(screen, mk); }
 }
 
 /* ---------- «المباشر»: الملعب الحي (بيانات حقيقية من /live/{id}) ---------- */
@@ -850,9 +878,16 @@ function lpApply(c, d) {
   c.els.awayName.textContent = d.away.name;
   c.target = { hg: Number(d.home.score) || 0, ag: Number(d.away.score) || 0 };
   const st = d.status;
-  c.els.liveTag.textContent = st === "live" ? "● مباشر" : st === "ht" ? "● بين الشوطين" : st === "ft" ? "انتهت" : "لم تبدأ";
+  const tagTxt = st === "live" ? "مباشر" : st === "ht" ? "بين الشوطين" : st === "ft" ? "انتهت" : "لم تبدأ";
   c.els.liveTag.className = "lp-live-tag " + (st === "live" ? "on" : st === "ht" ? "ht" : "off");
-  c.els.minuteEl.textContent = st === "ht" ? "بين الشوطين" : st === "ft" ? "انتهت المباراة" : st === "upcoming" ? "لم تبدأ" : "الدقيقة " + (Number(d.minute) || 0) + "'";
+  c.els.liveTag.replaceChildren();
+  if (st === "live") c.els.liveTag.append(el("i", "live-dot"));
+  c.els.liveTag.append(el("span", null, tagTxt));
+  const mTxt = st === "ht" ? "بين الشوطين" : st === "ft" ? "انتهت المباراة" : st === "upcoming" ? "لم تبدأ" : "الدقيقة " + (Number(d.minute) || 0) + "'";
+  if (c.els.minuteEl.textContent !== mTxt) {
+    c.els.minuteEl.textContent = mTxt;
+    if (!c.first) motion.play(c.els.minuteEl, "tick");
+  }
   if (st !== "live" && st !== "ht") {
     c.els.statusEl.textContent = st === "ft" ? "النتيجة النهائية" : (d.status_text || "");
   }
@@ -882,6 +917,14 @@ function lpPaintStats(c, events) {
     v[key].h.textContent = String(h);
     v[key].a.textContent = String(a);
   }
+  // red cards are a subset of card events
+  let rh = 0, ra = 0;
+  for (const e of events) {
+    if (!e || e.type !== "card") continue;
+    if (!/حمراء|red/i.test(e.text || "")) continue;
+    if (e.side === "home") rh++; else if (e.side === "away") ra++;
+  }
+  if (v.red) { v.red.h.textContent = String(rh); v.red.a.textContent = String(ra); }
 }
 async function lpPoll(c) {
   if (!c.active) return;
@@ -896,18 +939,37 @@ async function lpPoll(c) {
     lpSetOffline(c, true);
   }
 }
+// SportScore terms: visible credit on every screen that shows its live data.
+function ssCredit() {
+  const a = el("a", "ss-credit", "Powered by SportScore");
+  a.href = "https://sportscore.com/";
+  a.target = "_blank";
+  a.rel = "noopener dofollow";
+  a.style.cssText = "display:block;text-align:center;font-size:11px;color:#8b93a7;text-decoration:none;padding:8px 0 2px;opacity:.85";
+  return a;
+}
 function renderLiveList(wrap) {
   const top = el("div", "lp-top");
-  top.append(el("span", "lp-head-title", "المباشر"), el("span", "lp-live-tag on", "● مباشر"));
+  const listTag = el("span", "lp-live-tag off");
+  listTag.append(el("span", null, "مباشر"));
+  const setListTag = (on) => {
+    listTag.className = "lp-live-tag " + (on ? "on" : "off");
+    listTag.replaceChildren();
+    if (on) listTag.append(el("i", "live-dot"));
+    listTag.append(el("span", null, "مباشر"));
+  };
+  top.append(el("span", "lp-head-title", "المباشر"), listTag);
   wrap.append(top);
   wrap.append(el("p", "lp-sub", "مباريات الدوري الإنكليزي المباشرة هلق — اضغط على مباراة لتشوف الملعب."));
   const listBox = el("div", "lp-list");
   wrap.append(listBox);
+  wrap.append(ssCredit());
   async function load(quiet) {
     if (!quiet) listBox.replaceChildren(el("p", "lp-empty", "عم ندوّر على مباريات مباشرة..."));
     try {
       const d = await api.liveList();
       const ms = d.matches || [];
+      setListTag(ms.some((m) => m.status === "live"));
       listBox.replaceChildren();
       if (!ms.length) {
         const box = el("div", "lp-empty-box");
@@ -922,15 +984,18 @@ function renderLiveList(wrap) {
       for (const m of ms) {
         const row = el("button", "lp-pick");
         row.type = "button";
+        row.dataset.in = "";
         const sc = el("span", "lp-pick-score", m.score.hg + " - " + m.score.ag);
         const tx = el("span", "lp-pick-tx");
         tx.append(el("strong", null, m.home + " × " + m.away));
         tx.append(el("small", null, m.status === "ht" ? "بين الشوطين" : "الدقيقة " + (Number(m.minute) || 0) + "'"));
         row.append(sc, tx);
-        row.onclick = () => { stopLivePitch(); S.liveMatchId = m.id; render(); };
+        row.onclick = () => { motion.play(row, "pop"); stopLivePitch(); S.liveMatchId = m.id; render(); };
         listBox.append(row);
       }
+      motion.enter(listBox, "livelist:" + (S.visit || 0) + ":" + ms.map((m) => m.id).join(","), "livelist");
     } catch (e) {
+      setListTag(false);
       if (quiet) return;
       listBox.replaceChildren();
       const box = el("div", "lp-offline");
@@ -953,21 +1018,25 @@ function startLivePitchScreen(wrap, matchId) {
   const back = el("button", "lp-back", "‹ رجوع");
   back.type = "button";
   back.onclick = () => { stopLivePitch(); S.liveMatchId = null; switchTab(S.liveReturnTab || "matches"); };
-  const liveTag = el("span", "lp-live-tag on", "● مباشر");
+  // neutral until the first poll answers: the live pulse never shows on an unconfirmed state
+  const liveTag = el("span", "lp-live-tag off");
+  liveTag.append(el("span", null, "…"));
   top.append(back, el("span", "lp-head-title", "المباراة الحية"), liveTag);
   wrap.append(top);
 
   const content = el("div", "lp-content");
 
   const sb = el("section", "lp-scoreboard");
+  sb.dataset.in = "";
   const homeName = el("div", "lp-team home", "…"), awayName = el("div", "lp-team away", "…");
   const scoreEl = el("div", "lp-score", "0 - 0");
   const meta = el("div", "lp-meta");
-  const minuteEl = el("span", null, "—"), statusEl = el("span", "lp-status", "");
+  const minuteEl = el("span", "lp-minute", "—"), statusEl = el("span", "lp-status", "");
   meta.append(minuteEl, statusEl);
   sb.append(homeName, scoreEl, awayName, meta);
 
   const pitchWrap = el("div", "lp-pitch-wrap");
+  pitchWrap.dataset.in = "";
   const canvas = el("canvas", "lp-pitch-canvas");
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", "ملعب كرة قدم والكرة بمكانها الحالي");
@@ -976,6 +1045,7 @@ function startLivePitchScreen(wrap, matchId) {
   const pitch = createPitch(canvas);
 
   const pickRow = el("div", "lp-pickrow");
+  pickRow.dataset.in = "";
   pickRow.hidden = true;
   const pickMine = el("span", "lp-pick-mine");
   pickMine.append(el("span", "lp-pick-label", "توقعك"), el("strong", "lp-pick-txt", ""));
@@ -984,12 +1054,15 @@ function startLivePitchScreen(wrap, matchId) {
 
   // match stats (goals, cards, corners for each team) right above the pitch
   const statsEl = el("section", "lp-stats");
+  statsEl.dataset.in = "";
   const statVals = {};
-  for (const [key, label] of [["goal", "⚽ أهداف"], ["card", "🟨 بطاقات"], ["corner", "🚩 ركنيات"]]) {
+  for (const [key, label, ic] of [["goal", "أهداف", "ball"], ["card", "بطاقات", "card"], ["red", "حمراء", "card"], ["corner", "ركنيات", "flag"]]) {
     const row = el("div", "lp-stat-row");
     const h = el("b", "lp-stat-n home", "0"), a = el("b", "lp-stat-n away", "0");
     statVals[key] = { h, a };
-    row.append(h, el("span", "lp-stat-label", label), a);
+    const lab = el("span", "lp-stat-label" + (key === "red" ? " red" : ""));
+    lab.append(ziEl(ic), el("span", null, label));
+    row.append(h, lab, a);
     statsEl.append(row);
   }
 
@@ -1007,6 +1080,7 @@ function startLivePitchScreen(wrap, matchId) {
     },
   };
   wrap.append(content);
+  wrap.append(ssCredit());
   lpCtl = c;
 
   lpTimer = setInterval(() => { if (!document.hidden && S.tab === "live" && c.active) lpPoll(c); }, 5000);
@@ -1065,6 +1139,8 @@ function stopCountdown() { if (cdTimer) { clearInterval(cdTimer); cdTimer = null
 // (live state, minute, half time, full time) once a minute.
 let liveReload = null;
 function stopLiveReload() { if (liveReload) { clearInterval(liveReload); liveReload = null; } }
+let todayReload = null;
+function stopTodayReload() { if (todayReload) { clearInterval(todayReload); todayReload = null; } }
 const liveKind = (m) => {
   const st = String((m.live && m.live.state) || "");
   if (m.result || /finish|awarded/i.test(st)) return "ft";
@@ -1137,17 +1213,6 @@ function renderMatches(screen) {
     return;
   }
   screen.append(worldCard());
-  const head = el("div", "card round round-hero");
-  head.style.visibility = "hidden"; // الجولة مخفية، ومكانها فاضي متل ما هو
-  const top = el("div", "row");
-  top.append(el("strong", null, r.title));
-  top.append(el("span", "badge " + (r.status === "settled" ? "done" : r.locked ? "live" : ""), r.status === "settled" ? "خلصت" : r.locked ? "مقفلة" : "مفتوحة"));
-  head.append(top);
-  const meta = el("div", "row small muted");
-  meta.append(el("span", null, "تقفل: " + fmtTime(r.lock_at)));
-  if (r.status === "settled") meta.append(el("span", "gold", "مجموع الأهداف: " + (r.total_goals == null ? "—" : r.total_goals)));
-  head.append(meta);
-  screen.append(head);
 
   const total = el("div", "card total-card compact");
   total.append(el("div", "muted small total-caption", "توقع مجموع أهداف الجولة (الأقرب بياخد نقاط)"));
@@ -1242,11 +1307,13 @@ async function openLiveSubDialog(type, id, title) {
         if (!evs.length) {
           await api.liveUnsubscribe(type, id);
           S.liveSubs = (S.liveSubs || []).filter((s) => !(s.type === type && String(s.id) === String(id)));
+          S._bellOn = null;
         } else {
           await api.liveSubscribe(type, id, evs);
           const idx = (S.liveSubs || []).findIndex((s) => s.type === type && String(s.id) === String(id));
           const obj = { type: type, id: String(id), events: evs };
           if (idx >= 0) S.liveSubs[idx] = obj; else S.liveSubs.push(obj);
+          S._bellOn = type + ":" + String(id);
         }
       } catch (e) { toast("تعذّر حفظ الإعدادات"); return; }
       toast("تم حفظ الإعدادات ✅");
@@ -1289,10 +1356,11 @@ function renderTodayMatches(screen) {
 
   // sticky control bar: red pulsing «مباشر» filter + fold/unfold every league at once
   const bar = el("div", "today-bar");
-  const liveBtn = el("button", "live-filter" + (S.todayOnlyLive ? " on" : ""));
+  const liveBtn = el("button", "live-filter" + (liveCount ? " live-on" : "") + (S.todayOnlyLive ? " on" : ""));
   liveBtn.type = "button";
   liveBtn.setAttribute("aria-pressed", S.todayOnlyLive ? "true" : "false");
-  liveBtn.append(el("i", "live-dot"), document.createTextNode("مباشر"));
+  if (liveCount) liveBtn.append(el("i", "live-dot"));
+  liveBtn.append(document.createTextNode("مباشر"));
   if (liveCount) liveBtn.append(el("span", "live-count", String(liveCount)));
   liveBtn.onclick = () => { S.todayOnlyLive = !S.todayOnlyLive; render(); };
   const allClosed = shown.length > 0 && shown.every((lg) => S.todayOpen[lg.id] === false);
@@ -1310,19 +1378,32 @@ function renderTodayMatches(screen) {
   if (S.todayOnlyLive && !shown.length) {
     screen.append(el("p", "muted", "ما في مباريات مباشرة هلق — اضغط «مباشر» مرة تانية لترجع تشوف كل المباريات."));
   }
+  const listSig = (S.visit || 0) + ":" + leagues.length + ":" + liveCount + ":" + (S.todayOnlyLive ? 1 : 0);
   for (const lg of shown) {
     const open = S.todayOpen[lg.id] !== false;
+    const lgWrap = el("div", "today-lg");
     const headRow = el("div", "league-head");
-    const head = el("button", "league-toggle", (open ? "▾ " : "▸ ") + (lg.name_ar || lg.name || "دوري"));
-    head.onclick = () => { S.todayOpen[lg.id] = !open; render(); };
+    const head = el("button", "league-toggle" + (open ? " open" : ""));
+    head.type = "button";
+    head.setAttribute("aria-expanded", open ? "true" : "false");
+    const chev = ziEl("chev", "chev");
+    if (S._chev === lg.id) { S._chev = null; chev.classList.add(open ? "m-open" : "m-close"); }
+    head.append(chev, el("span", null, lg.name_ar || lg.name || "دوري"));
+    head.onclick = () => { S._chev = lg.id; S.todayOpen[lg.id] = !open; render(); };
     headRow.append(head);
-    const bell = el("button", "btn small notif-toggle", isSubscribed("league", lg.name) ? "🔔" : "🔕");
-    bell.onclick = (e) => { e.stopPropagation(); openLiveSubDialog("league", lg.name, lg.name_ar || lg.name); };
+    const onLg = isSubscribed("league", lg.name);
+    const bell = el("button", "btn small notif-toggle" + (onLg ? " on" : ""));
+    bell.type = "button";
+    bell.setAttribute("aria-label", onLg ? "إشعارات الدوري مفعّلة" : "فعّل إشعارات الدوري");
+    bell.append(ziEl(onLg ? "bell" : "bellOff"));
+    if (onLg && S._bellOn === "league:" + lg.name) { bell.classList.add("m-ring"); S._bellOn = null; }
+    bell.onclick = (e) => { e.stopPropagation(); motion.play(bell, "pop"); openLiveSubDialog("league", lg.name, lg.name_ar || lg.name); };
     headRow.append(bell);
-    screen.append(headRow);
-    if (!open) continue;
-    for (const m of (lg.matches || [])) {
+    lgWrap.append(headRow);
+    const lgMatches = open ? (lg.matches || []) : [];
+    for (const m of lgMatches) {
       const card = el("div", "card match today-match");
+      card.dataset.in = "";
       card.style.cursor = "pointer";
       const teams = el("div", "teams");
       teams.append(el("span", "t home", m.home));
@@ -1347,13 +1428,25 @@ function renderTodayMatches(screen) {
       } else {
         meta.append(el("span", null, fmtKickoff(m.kickoff)));
       }
-      const bell = el("button", "btn small notif-toggle", isSubscribed("match", m.id) ? "🔔" : "🔕");
-      bell.onclick = (e) => { e.stopPropagation(); openLiveSubDialog("match", m.id, m.home + " - " + m.away); };
+      const onM = isSubscribed("match", m.id);
+      const bell = el("button", "btn small notif-toggle" + (onM ? " on" : ""));
+      bell.type = "button";
+      bell.setAttribute("aria-label", onM ? "إشعارات المباراة مفعّلة" : "فعّل إشعارات المباراة");
+      bell.append(ziEl(onM ? "bell" : "bellOff"));
+      if (onM && S._bellOn === "match:" + m.id) { bell.classList.add("m-ring"); S._bellOn = null; }
+      bell.onclick = (e) => { e.stopPropagation(); motion.play(bell, "pop"); openLiveSubDialog("match", m.id, m.home + " - " + m.away); };
       meta.append(bell);
       card.append(meta);
       card.onclick = () => { S.liveReturnTab = "matches"; S.liveMatchId = m.id; switchTab("live"); };
-      screen.append(card);
+      lgWrap.append(card);
     }
+    motion.enter(lgWrap, "lg:" + listSig + ":" + lg.id + ":" + open, "lg:" + lg.id);
+    screen.append(lgWrap);
+  }
+  screen.append(ssCredit());
+  // keep the matches list (scores, status) fresh while it is open
+  if (!todayReload) {
+    todayReload = setInterval(() => { if (!document.hidden && S.tab === "matches") loadTodayMatches(); }, 30000);
   }
 }
 
@@ -1364,6 +1457,7 @@ function pickOf(m) {
 
 function matchCard(m) {
   const card = el("div", "card match");
+  card.dataset.in = "";
   const kind = liveKind(m);
   const lv = m.live || {};
   // live score comes from the provider until the final result is saved
@@ -1405,29 +1499,46 @@ function matchCard(m) {
   if (m.pick && m.pick.points != null) meta.append(el("span", m.pick.points > 0 ? "gold" : "muted", "نقاطك: " + m.pick.points));
   card.append(meta);
   if (kind === "live" || kind === "ht") {
-    const watch = el("button", "btn primary lv-watch", "📺 مشاهدة");
+    const watch = el("button", "btn primary lv-watch");
+    watch.append(ziEl("tv"), el("span", null, "مشاهدة"));
     watch.onclick = (e) => { e.stopPropagation(); S.liveReturnTab = "competitions"; S.liveMatchId = m.live_id || m.id; switchTab("live"); };
     card.append(watch);
   }
 
   // the double match, the crowd, the analyst and the two social buttons sit above the options
-  if (m.double) card.append(el("div", "dbl-tag", "⚡ مباراة مضاعفة · نقاط هالمباراة ×2"));
+  if (m.double) {
+    const dt = el("div", "dbl-tag");
+    dt.append(ziEl("bolt"), el("span", null, "مباراة مضاعفة · نقاط هالمباراة ×2"));
+    card.append(dt);
+  }
   const fm = S.forms[m.id];
   if (fm) card.append(formCard(m, fm));
-  if (m.share && m.share.n > 0) card.append(crowdRow(m));
+  if (m.share && m.share.n > 0) {
+    const pulse = S._crowd === m.id;
+    let from = null;
+    if (pulse) { S._crowd = null; from = S._crowdFrom || null; S._crowdFrom = null; }
+    card.append(crowdRow(m, pulse, from));
+  }
+  if (m.winners && m.winners.length) card.append(winnersBox(m));
   if (m.top_reason) {
     const tr = el("div", "reason-top");
-    tr.append(el("span", "rt-ic", "🎙"));
+    const ric = el("span", "rt-ic");
+    ric.append(ziEl("mic"));
+    tr.append(ric);
     tr.append(el("span", null, m.top_reason.name + ": " + m.top_reason.txt));
     tr.append(el("span", "rt-v", m.top_reason.votes + "👍"));
     card.append(tr);
   }
   const tools = el("div", "m-tools");
-  const rb = el("button", "mini-btn", "🎙 المُحلل");
-  rb.onclick = () => openReasons(m);
+  const rb = el("button", "mini-btn");
+  rb.type = "button";
+  rb.append(ziEl("mic"), el("span", null, "المُحلل"));
+  rb.onclick = () => { motion.play(rb, "pop"); openReasons(m); };
   tools.append(rb);
-  const db = el("button", "mini-btn", "⚔️ تحدي صديق");
-  db.onclick = () => openDuelSheet(m);
+  const db = el("button", "mini-btn");
+  db.type = "button";
+  db.append(ziEl("swords"), el("span", null, "تحدي صديق"));
+  db.onclick = () => { motion.play(db, "cross"); openDuelSheet(m); };
   tools.append(db);
   card.append(tools);
 
@@ -1437,10 +1548,22 @@ function matchCard(m) {
 
   // arrow button that opens/closes the match options (keeps the list compact)
   const tog = el("button", "mtog" + (open ? " on" : ""));
+  tog.type = "button";
   const saved = !!(m.pick && (m.pick.wdl || m.pick.btts || m.pick.combo || m.pick.cor || m.pick.car));
-  tog.textContent = saved ? "✔ توقعك محفوظ · " : "";
-  tog.textContent += open ? "إخفاء الخيارات ▲" : "فتح الخيارات ▼";
-  tog.onclick = () => { S.openM = open ? null : m.id; render(); };
+  const justSaved = S._saved === m.id;
+  if (justSaved) S._saved = null;
+  if (saved) {
+    const ok = el("span", "saved-ok" + (justSaved ? " just-saved" : ""));
+    ok.append(ziEl("check"), el("span", null, "توقعك محفوظ"));
+    tog.append(ok);
+    if (open) tog.append(el("span", "tog-tx", " · إخفاء الخيارات"));
+  } else {
+    tog.append(el("span", "tog-tx", open ? "إخفاء الخيارات" : "فتح الخيارات"));
+  }
+  const togChev = ziEl("chev", "tog-chev");
+  if (S._tog === m.id) { togChev.classList.add(open ? "m-open" : "m-close"); S._tog = null; }
+  tog.append(togChev);
+  tog.onclick = () => { S._tog = m.id; S.openM = open ? null : m.id; render(); };
   card.append(tog);
 
   if (!open) return card;
@@ -1550,24 +1673,64 @@ function openFormDetails(fm) {
   });
 }
 const gaTxt = (g) => String(g.ga);
-function crowdRow(m) {
+function crowdRow(m, pulse, from) {
   const box = el("div", "crowd");
-  box.append(el("span", "cr-l", "👥 توقعات الجمهور"));
+  const lab = el("span", "cr-l");
+  lab.append(ziEl("users"), el("span", null, "توقعات الجمهور"));
+  box.append(lab);
   const bar = el("div", "cr-bar");
   for (const k of ["1", "X", "2"]) {
     const p = (m.share.pct && m.share.pct[k]) || 0;
     if (!p) continue;
     const seg = el("i", "cr-seg s" + (k === "X" ? "x" : k));
     seg.style.width = p + "%";
+    seg.dataset.w = String(p);
+    if (from && from[k] != null) seg.dataset.from = String(from[k]);
     bar.append(seg);
   }
   box.append(bar);
   const legs = el("div", "cr-legs");
   [["1", m.home], ["X", "تعادل"], ["2", m.away]].forEach(([k, label]) => {
     const p = (m.share.pct && m.share.pct[k]) || 0;
-    legs.append(el("span", null, Math.round(p) + "% " + label));
+    const sp = el("span");
+    const b = el("b");
+    b.dataset.count = String(Math.round(p));
+    if (from && from[k] != null) b.dataset.from = String(Math.round(from[k]));
+    b.textContent = String(Math.round(p));
+    sp.append(b, document.createTextNode("% " + label));
+    legs.append(sp);
   });
   box.append(legs);
+  // grows on load, and again after the pick is saved (pulse = true)
+  motion.bars(box, pulse ? "pulse:" + (++_crowdSeq) : "crowd:" + m.id + ":" + Math.round((m.share.n || 0)), "crowd:" + m.id);
+  return box;
+}
+let _crowdSeq = 0;
+/* After a match finishes, the winning picks of the other players are shown (winners only). */
+function winOptLabel(k, v, m) {
+  if (k === "wdl") return v === "1" ? "W1" : v === "2" ? "W2" : "تعادل";
+  if (k === "btts") return v === "y" ? "BTTS نعم" : "BTTS لا";
+  if (k === "combo") {
+    const r = v[0] === "1" ? "W1" : v[0] === "2" ? "W2" : "D";
+    return r + " + " + (v[1] === "Y" ? "BTTS نعم" : "BTTS لا");
+  }
+  if (k === "cor") return "ركنيات " + (v === "o" ? "أكثر من " : "أقل من ") + m.cor_line;
+  if (k === "car") return "بطاقات " + (v === "o" ? "أكثر من " : "أقل من ") + m.car_line;
+  if (k === "dc") return "DC " + v;
+  if (k === "ex") return "النتيجة " + v;
+  return v;
+}
+function winnersBox(m) {
+  const box = el("div", "winners");
+  box.append(el("span", "cr-l", "🏆 التوقعات الرابحة عند اللاعبين"));
+  for (const w of m.winners) {
+    const row = el("div", "win-row");
+    row.append(el("span", "win-name", w.name));
+    const opts = el("span", "win-opts");
+    for (const o of w.opts) opts.append(el("span", "win-chip ltr", winOptLabel(o.k, o.v, m)));
+    row.append(opts);
+    box.append(row);
+  }
   return box;
 }
 function openReasons(m) {
@@ -1705,8 +1868,24 @@ async function savePick(m, pick) {
   render();
   try {
     await api.predict({ match_id: m.id, wdl: pick.wdl || null, btts: pick.btts || null, combo: pick.combo || null, cor: pick.cor || null, car: pick.car || null });
+    const before = m.share && m.share.pct ? { ...m.share.pct } : null;
     m.pick = { ...pick, points: m.pick ? m.pick.points : null };
     delete S.pending[m.id];
+    // re-read the round so the crowd board carries the real new percentages,
+    // and the bars move from the old value to the new one
+    try {
+      const r = await api.round(S.tier);
+      if (r && Array.isArray(r.matches)) {
+        S.round = r;
+        const nm = r.matches.find((x) => Number(x.id) === Number(m.id));
+        if (nm && nm.share && nm.share.n > 0) {
+          m.share = nm.share;
+          S._crowdFrom = before;
+        }
+      }
+    } catch (e) { /* the pick is saved; the board catches up on the next refresh */ }
+    S._saved = m.id;
+    if (m.share && m.share.n > 0) S._crowd = m.id;
     toast("انحفظ ✅");
     render();
   } catch (e) {
@@ -1725,20 +1904,46 @@ function timeLeft(sec) {
   return "باقي " + Math.round(h / 24) + " يوم";
 }
 
+/* remembers each player's rank on the last visit, so a move up or down shows a live arrow */
+const RANK_PREV_KEY = "zingo.rankPrev";
+function rankMoves(roundId, rows) {
+  if (!roundId) return null;
+  const cur = {};
+  for (const r of rows) cur[r.key] = Number(r.rank);
+  let prev = null;
+  try { prev = JSON.parse(localStorage.getItem(RANK_PREV_KEY) || "null"); } catch (e) { prev = null; }
+  const out = {};
+  if (prev && String(prev.round) === String(roundId) && prev.r) {
+    for (const k in cur) {
+      if (prev.r[k] != null && Number(prev.r[k]) !== cur[k]) out[k] = Number(prev.r[k]) - cur[k];
+    }
+  }
+  try { localStorage.setItem(RANK_PREV_KEY, JSON.stringify({ round: roundId, r: cur })); } catch (e) {}
+  return out;
+}
 function renderRanking(screen) {
   const d = S.ranking;
-  const viewToggle = el("div", "row");
-  const bRank = el("button", "mini-btn" + (S.rankView === "ranking" ? " on" : ""), "🏆 ترتيب");
-  bRank.onclick = () => { S.rankView = "ranking"; render(); };
-  const bChamp = el("button", "mini-btn" + (S.rankView === "champions" ? " on" : ""), "👑 أبطال");
-  bChamp.onclick = () => { S.rankView = "champions"; render(); if (!(S.champions && S.champions.rounds)) refresh(true); };
-  viewToggle.append(bRank, bChamp);
+  const viewToggle = el("div", "rank-tabs");
+  viewToggle.dataset.in = "";
+  const seg = el("div", "seg" + (S.rankSwitch ? " m-slide" : ""));
+  S.rankSwitch = 0;
+  const bRank = el("button", "seg-btn" + (S.rankView === "ranking" ? " on" : ""));
+  bRank.type = "button";
+  bRank.append(ziEl("trophy"), el("span", null, "ترتيب"));
+  bRank.onclick = () => { if (S.rankView === "ranking") return; S.rankView = "ranking"; S.rankSwitch = 1; render(); };
+  const bChamp = el("button", "seg-btn" + (S.rankView === "champions" ? " on" : ""));
+  bChamp.type = "button";
+  bChamp.append(ziEl("crown"), el("span", null, "أبطال"));
+  bChamp.onclick = () => { if (S.rankView === "champions") return; S.rankView = "champions"; S.rankSwitch = 1; render(); if (!(S.champions && S.champions.rounds)) refresh(true); };
+  seg.append(bRank, bChamp);
+  viewToggle.append(seg);
   screen.append(viewToggle);
   if (S.rankView === "champions") { renderChampions(screen); return; }
   const prizesCard = () => {
     const lines = (d && d.prize_lines) || [];
     if (!lines.length) return;
     const card = el("div", "card prizes");
+    card.dataset.in = "";
     const head = el("div", "row");
     head.append(el("strong", null, "جوائز ختام الأسبوع"));
     head.append(el("span", "badge", tierName(S.tier)));
@@ -1769,6 +1974,7 @@ function renderRanking(screen) {
     return;
   }
   const head = el("div", "card");
+  head.dataset.in = "";
   head.append(el("div", "row", ""));
   head.firstChild.append(el("strong", null, "ترتيب الجولة"));
   head.firstChild.append(el("span", "badge", d.players + " مشارك"));
@@ -1778,8 +1984,10 @@ function renderRanking(screen) {
   const top3 = rows.filter((r) => Number(r.rank) <= 3).sort((a, b) => Number(a.rank) - Number(b.rank));
   const rest = rows.filter((r) => Number(r.rank) > 3);
 
+  const moves = rankMoves(d.round_id, rows);
   if (top3.length) {
     const podiumWrap = el("div", "card");
+    podiumWrap.dataset.in = "";
     podiumWrap.append(el("div", "row", ""));
     podiumWrap.firstChild.append(el("strong", null, "TOP 3"));
     const podium = el("div", "rank-podium");
@@ -1787,9 +1995,12 @@ function renderRanking(screen) {
     order.forEach((r) => {
       const rn = Number(r.rank);
       const slot = el("div", "podium-slot podium-" + rn);
+      slot.dataset.in = "";
+      slot.dataset.i = String(rn - 1);
+      slot.dataset.motion = "top3";
       slot.style.cursor = "pointer";
       slot.onclick = () => openPlayerProfile(r.key);
-      if (rn === 1) slot.append(el("div", "podium-crown", "👑"));
+      if (rn === 1) { const cr = el("div", "podium-crown"); cr.append(ziEl("crown")); slot.append(cr); }
       slot.append(avatarNode({ name: r.name, emblem: r.emblem, level: r.level, lframe: r.lframe }, rn === 1 ? 56 : 44, r.me ? (badgeSelected(S.me || {}) ? [badgeSelected(S.me || {})] : []) : []));
       slot.append(el("div", "podium-name", r.name || "لاعب"));
       if (r.level) slot.append(el("div", "podium-level", "مستوى " + r.level));
@@ -1806,9 +2017,18 @@ function renderRanking(screen) {
     const list = el("div", "card");
     for (const row of rest) {
       const line = el("div", "rank-row" + (row.me ? " me" : ""));
+      line.dataset.in = "";
       line.style.cursor = "pointer";
       line.onclick = () => openPlayerProfile(row.key);
       line.append(el("span", "pos", String(row.rank)));
+      const mv = moves && moves[row.key];
+      if (mv) {
+        const mEl = el("span", "mv " + (mv > 0 ? "up" : "down"));
+        mEl.style.setProperty("--k", String(Math.abs(mv) % 4));
+        mEl.append(ziEl(mv > 0 ? "up" : "down"), document.createTextNode(String(Math.abs(mv))));
+        mEl.title = mv > 0 ? "طلع " + mv + " مركز" : "نزل " + Math.abs(mv) + " مركز";
+        line.append(mEl);
+      }
       line.append(avatarNode({ name: row.name, emblem: row.emblem, level: row.level, lframe: row.lframe }, 32, row.me ? (badgeSelected(S.me || {}) ? [badgeSelected(S.me || {})] : []) : []));
       const nm = el("span", "nm");
       nm.append(el("span", null, row.name || "لاعب"));
@@ -2342,6 +2562,7 @@ function renderChampions(screen) {
   if (!rounds.length) { screen.append(el("div", "empty", "سجل الأبطال بيتعبّأ بعد أول جولة معتمدة.")); return; }
   for (const r of rounds) {
     const card = el("div", "card");
+    card.dataset.in = "";
     const head = el("div", "row");
     head.append(el("strong", null, r.title));
     head.append(el("span", "badge", r.players + " مشارك · " + (r.total_goals == null ? "—" : r.total_goals) + " هدف"));
@@ -2349,7 +2570,7 @@ function renderChampions(screen) {
     const champ = el("div", "champ");
     for (const w of r.top) {
       const box = el("div", "w" + (w.rank === 1 ? " first" : ""));
-      box.append(el("div", "small muted", w.rank === 1 ? "🥇" : w.rank === 2 ? "🥈" : "🥉"));
+      box.append(ziEl("medal", { cls: "medal medal-" + w.rank, text: String(w.rank) }));
       box.append(avatarNode(w, 36));
       box.append(el("div", "n", w.name));
       box.append(el("div", "p", w.points + " نقطة"));
@@ -2374,6 +2595,28 @@ const WORLD = { free: "FREE LEAGUE", pro: "PRO ARENA", vip: "DIAMOND CLUB" };
 function setWorld(tier) {
   try { document.documentElement.dataset.tier = tier || "free"; } catch (e) {}
   S.tier = tier || S.tier;
+}
+/* ---------- entitlement refresh: /api/me is the only source of access ---------- */
+let lastMeAt = 0, accessBusy = false;
+function tierState() { return { tier: S.tier, access: access() }; }
+async function checkAccess(force) {
+  if (accessBusy || !S.me) return;
+  try { if (window.__zingoTierTransitioning && !force) { return; } } catch (e) { /* ignore */ }
+  if (!force && Date.now() - lastMeAt < 45000) return;
+  accessBusy = true;
+  try {
+    const me = await api.me();
+    lastMeAt = Date.now();
+    const was = S.tier;
+    S.me = { ...(S.me || {}), ...me };
+    store.set("me", S.me);
+    // an expired tier never stays open on screen: fall back to FREE
+    if (!tierOpen(S.tier)) S.tier = "free";
+    try { document.documentElement.dataset.tier = S.tier || "free"; } catch (e) {}
+    observeAccess(me.access); // dissolves the overlay + renewal notice when a tier just expired
+    if (was !== S.tier) { S.stale = false; S.round = null; S.ranking = null; await refresh(true); }
+  } catch (e) { /* offline: keep the last known access */ }
+  finally { accessBusy = false; syncTierSwitch(tierState()); }
 }
 
 /* ---------- bottom sheet: achievement details and the subscription offer ---------- */
@@ -3040,7 +3283,7 @@ const RULES = [
   {
     h: "جوايز ختام الأسبوع",
     rows: [
-      "FREE: الأول VIP إضافي + ٢٥٠ ليرة سورية · التاني ٢٥٠ ليرة · التالت PRO مجاناً.",
+      "FREE: الأول ٢٥ ألف ليرة سورية + اشتراك PRO لأسبوع · التاني ٢٥ ألف ليرة سورية · التالت اشتراك PRO.",
       "PRO: الأول ٤٠٪ من الجمع + VIP أسبوع · التاني ٢٥٪ · التالت ١٥٪. الجمع = ٢٥٠ × عدد اللاعبين.",
       "VIP: جوايز الدياموند بتتحدد قريباً.",
       "الجوايز بتظهر تحت الترتيب بكل فئة، وبتتحدث مع عدد اللاعبين.",
@@ -3170,8 +3413,11 @@ function paintBell() {
   const b = $("#bell");
   const dot = b && b.querySelector(".bell-dot");
   if (!dot) return;
-  if (NB.unread > 0) { dot.hidden = false; dot.textContent = NB.unread > 9 ? "9+" : String(NB.unread); }
-  else dot.hidden = true;
+  if (NB.unread > 0) {
+    dot.hidden = false;
+    dot.textContent = NB.unread > 9 ? "9+" : String(NB.unread);
+    if (NB._shown !== NB.unread) { NB._shown = NB.unread; motion.play(b, "shake"); }
+  } else { dot.hidden = true; NB._shown = 0; }
 }
 async function loadNotifs() {
   try {
@@ -3200,7 +3446,10 @@ async function switchTab(tab, focus) {
   const TAB_ORDER = { ranking: 0, challenge: 1, competitions: 2, matches: 3, me: 4 };
   const dir = (TAB_ORDER[tab] ?? 1) >= (TAB_ORDER[prevTab] ?? 1) ? 1 : -1;
   document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab));
+  if (tab !== prevTab) S.visit = (S.visit || 0) + 1;
   S.tab = tab;
+  const activeTab = document.querySelector(".tab.on i.zi");
+  if (activeTab && tab !== prevTab) motion.play(activeTab, "pop");
   const screen = $("#screen");
   if (screen && tab !== prevTab) {
     screen.style.setProperty("--tab-dir", String(dir));
@@ -3655,43 +3904,15 @@ GESTURES.forEach((t) => document.addEventListener(t, unlockAudio, { passive: tru
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
-/* PRO -> VIP: the commissioned cinematic film, skippable */
+/* PRO -> VIP: direct switch (legacy cinematic removed) */
 async function vipCinematic(to) {
-  const wrap = $('#vipcine'), v = $('#vipvid'), bar = $('#vipbar'), sk = $('#vipskip');
-  if (!wrap || !v) { S.tier = to; render(); await refresh(true); return; }
-  let done = false;
-  // load VIP data in the background while the film plays, so the page is ready when it ends
-  const loadPromise = (async () => {
-    try { document.documentElement.dataset.tier = to; } catch (e) {}
-    S.tier = to;
-    document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
-    await refresh(true);
-    loadWheel();
-  })();
-  const finish = async () => {
-    if (done) return; done = true;
-    try { v.pause(); } catch (e) {}
-    await loadPromise;
-    wrap.classList.add('fade'); await sleep(240);
-    wrap.classList.remove('on', 'fade'); wrap.hidden = true;
-    try { v.removeAttribute('src'); v.load(); } catch (e) {}
-    sk.onclick = null; v.onended = null; v.onerror = null; v.ontimeupdate = null;
-    try { v.muted = false; } catch (e) {}
-    render();
-    cineBusy = false;
-  };
-  cineBusy = true;
-  bar.style.width = '0%';
-  wrap.hidden = false; wrap.classList.add('on');
-  sk.onclick = () => { finish(); };
-  v.onended = finish;
-  v.onerror = () => finish();
-  v.ontimeupdate = () => { try { bar.style.width = (v.currentTime / (v.duration || 15) * 100).toFixed(1) + '%'; } catch (e) {} };
-  const unmute = () => { try { v.muted = false; v.volume = 1; } catch (e) {} wrap.removeEventListener('pointerdown', unmute); };
-  v.src = './media/vip-cinematic.mp4';
-  try { v.load(); } catch (e) {}
-  try { v.currentTime = 0; v.muted = false; v.volume = 1; const p = v.play(); if (p && p.catch) await p; }
-  catch (e) { try { v.muted = true; await v.play(); wrap.addEventListener('pointerdown', unmute); } catch (e2) { finish(); } }
+  try { document.documentElement.dataset.tier = to; } catch (e) {}
+  S.tier = to;
+  syncTierSwitch(tierState());
+  await refresh(true);
+  loadWheel();
+  render();
+  cineBusy = false;
 }
 
 /* FREE <-> PRO: a short world warp (no video), tap anywhere to skip */
@@ -3715,50 +3936,30 @@ function warpSound(to) {
   } catch (e) { /* silent switch is fine */ }
 }
 async function worldWarp(to) {
-  const up = to === 'pro';
-  const wrap = el('div', 'warp ' + (up ? 'pro' : 'free'));
-  wrap.setAttribute('dir', 'ltr');
-  wrap.append(el('div', 'warp-ring'));
-  wrap.append(el('div', 'warp-name', up ? 'PRO ARENA' : 'FREE LEAGUE'));
-  wrap.append(el('div', 'warp-sub', up ? 'ZINGO · world up' : 'ZINGO · back to the league'));
-  let closed = false;
-  const close = () => { closed = true; try { wrap.remove(); } catch (e) {} };
-  wrap.onclick = close;
-  document.body.append(wrap);
-  try { void wrap.offsetWidth; } catch (e) {}
-  wrap.classList.add('on');
-  warpSound(to);
-  // keep the user engaged while the new world loads in the background
-  await sleep(900);
-  return wrap;
+  // legacy warp removed: direct switch, no animation
+  try { document.documentElement.dataset.tier = to; } catch (e) {}
+  S.tier = to;
+  syncTierSwitch(tierState());
+  await refresh(true);
+  loadWheel();
+  render();
+  return null;
 }
 
 async function enterWorld(to) {
   if (cineBusy) { S.tier = to; render(); await refresh(true); return; }
   const from = S.tier;
   if (from === to) { try { document.documentElement.dataset.tier = to; } catch (e) {} S.tier = to; render(); await refresh(true); loadWheel(); return; }
-  // PRO -> VIP keeps its commissioned film; FREE <-> PRO gets the short world warp.
-  if (to === 'vip' && from === 'pro') return vipCinematic(to);
-  let warpWrap = null;
-  if ((to === 'pro' && from === 'free') || (to === 'free' && from === 'pro')) {
-    // prefetch VIP/PRO data while the warp plays, so the page is ready when it ends
-    S.tier = to;
-    const loadPromise = refresh(true).then(() => { render(); loadWheel(); });
-    warpWrap = await worldWarp(to);
-    await loadPromise;
-    try { document.documentElement.dataset.tier = to; } catch (e) {}
-    document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
-    if (warpWrap) {
-      try { warpWrap.classList.add('out'); } catch (e) {}
-      await sleep(220);
-      try { warpWrap.remove(); } catch (e) {}
-    }
-    return;
-  }
+  // No legacy warp video / world-warp transition: switch directly. The tier card
+  // transition (spin -> impact -> burst) is the only celebration now.
+  try { window.__zingoTierTransitionEnter = true; } catch (e) { /* ignore */ }
   try { document.documentElement.dataset.tier = to; } catch (e) {}
   S.tier = to;
-  document.querySelectorAll('.tier').forEach((x) => x.classList.toggle('on', x.dataset.tier === to));
-  render(); await refresh(true); loadWheel();
+  syncTierSwitch(tierState());
+  await refresh(true);
+  try { window.__zingoTierTransitionEnter = false; } catch (e) { /* ignore */ }
+  render();
+  loadWheel();
 }
 
 /* ---------- admin: the gear shows only for the admin account or after the password ---------- */
@@ -3768,8 +3969,7 @@ function adminReady() {
 // The gear is visible to everyone; only the admin password (or the admin Telegram account)
 // gets past it, so nobody else ever sees the panel.
 function syncAdminBtn() {
-  const b = $("#adm");
-  if (b) b.hidden = false;
+  // admin button is hidden; entry is via the ZINGO logo
 }
 function adminGate() {
   openSheet((card, close) => {
@@ -3802,28 +4002,37 @@ function adminGate() {
     card.append(later);
   });
 }
-$("#adm").onclick = () => {
+const zl = document.getElementById("zingo-logo");
+if (zl) zl.onclick = () => {
   if (adminReady()) return openAdminScreen({ toast });
   adminGate();
 };
 
 /* ---------- events ---------- */
-  document.querySelectorAll(".tier").forEach((b) => {
-  b.onclick = async () => {
-    const next = b.dataset.tier;
-    if (!tierOpen(next)) { showSubscribe(next); return; }
-    document.querySelectorAll(".tier").forEach((x) => x.classList.remove("on"));
-    b.classList.add("on");
+/* tier switcher: compact trigger + fanned playing cards (see tier-switch.js) */
+initTierSwitch({
+  toast,
+  getState: () => tierState(),
+  onLocked: (t) => showSubscribe(t),
+  onEnter: async (to) => {
     S.round = null;
     S.ranking = null;
     S.totalGuess = "";
-    await enterWorld(next);
-  };
+    await enterWorld(to);
+    syncTierSwitch(tierState());
+  },
+  onExpire: async () => {
+    // PRO / VIP just expired: dissolve back to FREE and refresh the FREE data
+    S.tier = "free"; S.round = null; S.ranking = null; S.totalGuess = "";
+    try { document.documentElement.dataset.tier = "free"; } catch (e) {}
+    syncTierSwitch(tierState());
+    await refresh(true);
+  },
 });
 document.querySelectorAll(".tab").forEach((b) => {
   b.onclick = () => switchTab(b.dataset.tab);
 });
-$("#refresh").onclick = () => refresh(false);
+$("#refresh").onclick = () => { motion.play($("#refresh"), "spin"); refresh(false); };
 window.addEventListener("online", () => { net(true); refresh(true); });
 window.addEventListener("offline", () => net(false));
 
@@ -3838,15 +4047,17 @@ const BUILD_INFO = (typeof window !== "undefined" && window.ZINGO_BUILD) || { co
 function showUpdateBar(v) {
   try {
     if (!v || !v.url || document.getElementById("upd")) return;
+    // min = oldest version still accepted: below it the update is required, not optional
+    const must = Number(v.min) > Number(BUILD_INFO.code);
     let skip = 0;
     try { skip = Number(localStorage.getItem("zingo.skipUpdate") || 0); } catch (e) {}
-    if (skip >= Number(v.code)) return;
+    if (!must && skip >= Number(v.code)) return;
     const mb = Number(v.size_mb) || (Number(v.size) ? Math.round(Number(v.size) / 1048576) : 0);
     const size = mb ? mb + " ميغا" : "حجم صغير";
     const bar = el("div", "upd");
     bar.id = "upd";
     const txt = el("div", "upd-t");
-    txt.append(el("strong", null, "في تحديث جديد للتطبيق"));
+    txt.append(el("strong", null, must ? "تحديث مطلوب — لازم تحدّث التطبيق" : "في تحديث جديد للتطبيق"));
     txt.append(el("span", null, size + (v.notes ? " — " + v.notes : "")));
     const go = el("button", "btn primary", "نزّل");
     go.onclick = () => {
@@ -3858,7 +4069,7 @@ function showUpdateBar(v) {
       try { localStorage.setItem("zingo.skipUpdate", String(v.code)); } catch (e) {}
       bar.remove();
     };
-    bar.append(txt, go, x);
+    bar.append(txt, go, ...(must ? [] : [x]));
     document.body.append(bar);
   } catch (e) { /* a banner must never break the app */ }
 }
@@ -3874,5 +4085,7 @@ async function checkUpdate() {
 setTimeout(checkUpdate, 2500);
 // the app can stay open for days: check again each time it comes back to the front
 document.addEventListener("visibilitychange", function () {
-  if (!document.hidden) checkUpdate();
+  if (!document.hidden) { checkUpdate(); checkAccess(false); }
 });
+// an open app can outlive a subscription: re-read access once a minute
+setInterval(function () { if (!document.hidden && S.me) checkAccess(false); }, 60000);
