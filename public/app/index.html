@@ -5,8 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
   <meta name="theme-color" content="#0a1224" />
   <title>ZINGO</title>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&family=Barlow+Condensed:ital,wght@1,800&display=swap" />
-  <link rel="stylesheet" href="./assets/style.css?v=20261218200000" />
+  <link rel="icon" type="image/png" href="./assets/icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,800&family=Cairo:wght@600;700;800;900&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="./assets/style.css?v=20261219020000" />
+  <link rel="stylesheet" href="./assets/motion.css?v=20261220010000" />
+  <link rel="stylesheet" href="./assets/vendor/atropos.css" />
+     <link rel="stylesheet" href="./assets/premium.css?v=20261220060000" />
+   <link rel="stylesheet" href="./assets/zingo-look.css?v=20261220090000" />
 </head>
 <body>
   <div id="boot" class="boot">
@@ -20,18 +27,34 @@
       <span class="byline">Designed by ZINGO</span>
     </div>
     <div class="top-actions">
-      <span id="net" class="pill net" title="حالة الاتصال">متصل</span>
-      <button id="bell" class="icon-btn bell" aria-label="الإشعارات" title="الإشعارات">🔔<i class="bell-dot" hidden></i></button>
-      <button id="adm" class="icon-btn" aria-label="الإدارة" title="إدارة زينغو">⚙</button>
-      <button id="refresh" class="icon-btn" aria-label="تحديث">↻</button>
+      <span id="net" class="pill net" title="حالة الاتصال"><i class="net-dot"></i><span>متصل</span></span>
+      <button id="bell" class="icon-btn bell" aria-label="الإشعارات" title="الإشعارات"><i class="zi" data-zi="bell"></i><i class="bell-dot" hidden></i></button>
+      <button id="sfx-toggle" class="icon-btn sfx-btn" type="button" aria-label="الصوت" title="الصوت" aria-pressed="true"></button>
+      <button id="adm" class="icon-btn" aria-label="الإدارة" title="إدارة زينغو"><i class="zi" data-zi="gear"></i></button>
+      <button id="refresh" class="icon-btn" aria-label="تحديث" title="تحديث"><i class="zi" data-zi="refresh"></i></button>
       <button id="rules" class="icon-btn help" aria-label="القواعد" title="قواعد المسابقة">؟</button>
     </div>
   </header>
 
-  <div id="tiers" class="tiers" hidden>
-    <button data-tier="free" class="tier on">FREE</button>
-    <button data-tier="pro" class="tier">PRO</button>
-    <button data-tier="vip" class="tier vipsw">VIP<span class="diatag">◆ DIAMOND</span></button>
+  <!-- compact tier switcher: one trigger, the two inactive tiers fan out as playing cards -->
+  <div id="tiers" class="tiers tier-hub" hidden>
+    <div class="tier-hub-bar">
+      <button id="tier-trigger" class="tier-trigger" type="button" data-tier="free" data-tone="free" aria-haspopup="true" aria-expanded="false" aria-controls="tier-fan">
+        <span class="tt-aura" aria-hidden="true"></span>
+        <span class="beam-ring" aria-hidden="true"></span>
+        <span class="tt-ico" id="tt-ico" aria-hidden="true"></span>
+        <span class="tt-tx">
+          <span class="tt-kicker">المسابقة الحالية</span>
+          <span class="tt-name"><b id="tt-en">FREE</b><span id="tt-ar">الدوري المجاني</span></span>
+        </span>
+        <span class="tt-right">
+          <span class="tt-avail" id="tt-avail" hidden>متاح</span>
+          <span class="tt-count" id="tt-count">PRO · VIP</span>
+          <span class="tt-caret" aria-hidden="true"><i data-lucide="chevrons-up-down"></i></span>
+        </span>
+      </button>
+    </div>
+    <div id="tier-fan" class="tier-fan" hidden></div>
   </div>
 
   <!-- PRO -> VIP: commissioned cinematic film with skip -->
@@ -51,11 +74,11 @@
   </main>
 
   <nav class="tabbar" id="tabbar" hidden>
-    <button class="tab" data-tab="ranking"><i>🏆</i><span>الترتيب</span></button>
-    <button class="tab" data-tab="challenge"><i>⚔️</i><span>التحدي</span></button>
-    <button class="tab tab-main on" data-tab="competitions"><i>⚽</i><span>المسابقات</span></button>
-    <button class="tab" data-tab="matches"><i>📅</i><span>المباريات</span></button>
-    <button class="tab" data-tab="me"><i>👤</i><span>حسابي</span></button>
+    <button class="tab" data-tab="ranking"><i class="zi" data-zi="trophy"></i><span>الترتيب</span></button>
+    <button class="tab" data-tab="challenge"><i class="zi" data-zi="swords"></i><span>التحدي</span></button>
+    <button class="tab tab-main on" data-tab="competitions"><i class="zi" data-zi="ball"></i><span>المسابقات</span></button>
+    <button class="tab" data-tab="matches"><i class="zi" data-zi="calendar"></i><span>المباريات</span></button>
+    <button class="tab" data-tab="me"><i class="zi" data-zi="user"></i><span>حسابي</span></button>
   </nav>
 
   <div id="toast" class="toast" hidden></div>
@@ -80,6 +103,8 @@
 
   <!-- يقرأ نسخة التطبيق المثبّتة، وبعدها يشغّل الواجهة الحيّة من السيرفر -->
   <script src="./assets/build.js"></script>
-  <script src="./assets/boot.js?v=20261218200000"></script>
+  <script src="./assets/vendor/motion.umd.js"></script>
+  <script src="./assets/vendor/howler.min.js"></script>
+  <script src="./assets/boot.js?v=20261219020000"></script>
 </body>
 </html>
