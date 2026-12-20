@@ -1,80 +1,248 @@
+/* ==========================================================================
+   ZINGO — Exact Visual Skin (FREE / PRO / DIAMOND VIP)
+   يحافظ على مواضع الأزرار والعناصر كما هي 100% — ملامح بصرية فقط
+   ========================================================================== */
+
+:root {
+  --z-card-r: 22px;
+  --z-box-r: 15px;
+  --z-btn-r: 14px;
+}
+
+/* ---------- 1) FREE — أزرق كهربائي نيون زجاجي ---------- */
 html[data-tier="free"] body {
   background:
-    radial-gradient(115% 48% at 50% 0%, rgba(56, 189, 248, 0.34), transparent 62%),
-    radial-gradient(80% 42% at 15% 18%, rgba(37, 99, 235, 0.25), transparent 60%),
-    linear-gradient(180deg, #04132b 0%, #020917 60%, #01050d 100%);
+    radial-gradient(120% 48% at 50% -4%, rgba(56, 189, 248, 0.42), transparent 58%),
+    radial-gradient(85% 42% at 10% 18%, rgba(37, 99, 235, 0.30), transparent 60%),
+    radial-gradient(80% 40% at 92% 72%, rgba(14, 165, 233, 0.16), transparent 65%),
+    linear-gradient(180deg, #04152e 0%, #020a18 55%, #01050c 100%);
+  color: #f0f9ff;
 }
+
 html[data-tier="free"] .logo {
-  color: #7dd3fc;
-  text-shadow: 0 0 18px rgba(56, 189, 248, 0.85), 0 0 36px rgba(37, 99, 235, 0.5);
+  background: linear-gradient(180deg, #e0f2fe 0%, #38bdf8 55%, #0284c7 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.85)) drop-shadow(0 0 28px rgba(37, 99, 235, 0.55));
 }
+
+html[data-tier="free"] .icon-btn {
+  border: 1.2px solid rgba(125, 211, 252, 0.48);
+  background: linear-gradient(180deg, rgba(14, 65, 132, 0.55), rgba(3, 14, 34, 0.92));
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.25), inset 0 1px 0 rgba(186, 230, 253, 0.35);
+}
+
 html[data-tier="free"] .card,
 html[data-tier="free"] .wc,
 html[data-tier="free"] .round,
 html[data-tier="free"] .total-card,
-html[data-tier="free"] .match {
-  border-color: rgba(96, 165, 250, 0.68);
-  background: linear-gradient(180deg, rgba(14, 65, 132, 0.52) 0%, rgba(4, 18, 42, 0.92) 52%, rgba(2, 10, 26, 0.97) 100%);
-  box-shadow: 0 0 0 1px rgba(125, 211, 252, 0.2), 0 0 24px rgba(37, 99, 235, 0.3), inset 0 1px 0 rgba(186, 230, 253, 0.42);
-}
-html[data-tier="free"] .btn.primary,
-html[data-tier="free"] .tier-trigger {
-  background: linear-gradient(180deg, #7dd3fc 0%, #0284c7 48%, #0369a1 100%);
-  color: #f8fafc;
-  border-color: #bae6fd;
-  box-shadow: 0 0 20px rgba(56, 189, 248, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+html[data-tier="free"] .match,
+html[data-tier="free"] .form-card,
+html[data-tier="free"] .pcard {
+  border-radius: var(--z-card-r);
+  border: 1.5px solid rgba(96, 165, 250, 0.78);
+  background:
+    linear-gradient(180deg, rgba(14, 65, 132, 0.48) 0%, rgba(4, 18, 42, 0.94) 50%, rgba(2, 10, 24, 0.98) 100%);
+  box-shadow:
+    0 0 0 1px rgba(125, 211, 252, 0.22),
+    0 0 22px rgba(14, 165, 233, 0.30),
+    0 10px 24px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(186, 230, 253, 0.52),
+    inset 0 -10px 22px rgba(2, 6, 23, 0.65);
 }
 
+html[data-tier="free"] .wc-t,
+html[data-tier="free"] .stat-box,
+html[data-tier="free"] .stat {
+  border-radius: var(--z-box-r);
+  border: 1.2px solid rgba(96, 165, 250, 0.68);
+  background: linear-gradient(180deg, rgba(14, 116, 144, 0.26), rgba(3, 12, 28, 0.94));
+  box-shadow: inset 0 1px 0 rgba(186, 230, 253, 0.32), 0 0 12px rgba(56, 189, 248, 0.16);
+}
+
+html[data-tier="free"] .tier-trigger,
+html[data-tier="free"] .btn.primary {
+  background:
+    linear-gradient(180deg, #bae6fd 0%, #38bdf8 22%, #0284c7 68%, #0369a1 100%);
+  color: #f8fafc;
+  border: 1.5px solid #bae6fd;
+  box-shadow:
+    0 0 20px rgba(56, 189, 248, 0.62),
+    0 6px 16px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.80);
+  text-shadow: 0 1px 4px rgba(2, 6, 23, 0.55);
+}
+
+html[data-tier="free"] .tabbar {
+  background: linear-gradient(180deg, rgba(6, 24, 54, 0.92), rgba(2, 9, 22, 0.98));
+  border-top: 1.5px solid rgba(96, 165, 250, 0.55);
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.8), 0 -1px 16px rgba(56, 189, 248, 0.24);
+}
+
+/* ---------- 2) PRO — ذهبي ملكي لامع مع إشعاع علوي ---------- */
 html[data-tier="pro"] body {
   background:
-    conic-gradient(from 180deg at 50% 0%, transparent 0deg, rgba(251, 191, 36, 0.16) 24deg, transparent 50deg, rgba(245, 158, 11, 0.16) 90deg, transparent 125deg),
-    radial-gradient(110% 48% at 50% 0%, rgba(245, 158, 11, 0.34), transparent 64%),
-    linear-gradient(180deg, #1b1102 0%, #0b0702 60%, #050301 100%);
+    conic-gradient(from 180deg at 50% 0%, transparent 0deg, rgba(251, 191, 36, 0.18) 20deg, transparent 46deg, rgba(245, 158, 11, 0.20) 84deg, transparent 118deg),
+    radial-gradient(115% 48% at 50% -4%, rgba(245, 158, 11, 0.40), transparent 62%),
+    radial-gradient(75% 36% at 88% 70%, rgba(217, 119, 6, 0.16), transparent 68%),
+    linear-gradient(180deg, #1d1202 0%, #0b0702 58%, #040200 100%);
+  color: #fefce8;
 }
+
 html[data-tier="pro"] .logo {
-  background: linear-gradient(180deg, #fff7cc 0%, #facc15 50%, #ca8a04 100%);
+  background: linear-gradient(180deg, #fffbe8 0%, #facc15 48%, #b45309 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  filter: drop-shadow(0 0 18px rgba(250, 204, 21, 0.72));
+  filter: drop-shadow(0 0 14px rgba(250, 204, 21, 0.85)) drop-shadow(0 0 30px rgba(217, 119, 6, 0.5));
 }
+
+html[data-tier="pro"] .icon-btn {
+  border: 1.2px solid rgba(250, 204, 21, 0.55);
+  background: linear-gradient(180deg, rgba(120, 74, 10, 0.52), rgba(20, 12, 3, 0.94));
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.28), inset 0 1px 0 rgba(254, 249, 195, 0.35);
+}
+
 html[data-tier="pro"] .card,
 html[data-tier="pro"] .wc,
 html[data-tier="pro"] .round,
 html[data-tier="pro"] .total-card,
-html[data-tier="pro"] .match {
-  border-color: rgba(250, 204, 21, 0.76);
-  background: linear-gradient(180deg, rgba(120, 74, 10, 0.44) 0%, rgba(24, 15, 4, 0.94) 55%, rgba(10, 6, 1, 0.98) 100%);
-  box-shadow: 0 0 0 1px rgba(254, 240, 138, 0.25), 0 0 26px rgba(234, 179, 8, 0.28), inset 0 1px 0 rgba(254, 249, 195, 0.48);
-}
-html[data-tier="pro"] .btn.primary,
-html[data-tier="pro"] .tier-trigger {
-  background: linear-gradient(180deg, #fef08a 0%, #eab308 52%, #a16207 100%);
-  color: #1c1202;
-  border-color: #fef9c3;
-  box-shadow: 0 0 22px rgba(250, 204, 21, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+html[data-tier="pro"] .match,
+html[data-tier="pro"] .form-card,
+html[data-tier="pro"] .pcard {
+  border-radius: var(--z-card-r);
+  border: 1.5px solid rgba(250, 204, 21, 0.82);
+  background:
+    linear-gradient(180deg, rgba(120, 74, 10, 0.42) 0%, rgba(24, 15, 4, 0.94) 52%, rgba(9, 5, 1, 0.98) 100%);
+  box-shadow:
+    0 0 0 1px rgba(254, 240, 138, 0.25),
+    0 0 24px rgba(234, 179, 8, 0.30),
+    0 10px 24px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(254, 249, 195, 0.52),
+    inset 0 -10px 22px rgba(0, 0, 0, 0.68);
 }
 
+html[data-tier="pro"] .wc-t,
+html[data-tier="pro"] .stat-box,
+html[data-tier="pro"] .stat {
+  border-radius: var(--z-box-r);
+  border: 1.2px solid rgba(250, 204, 21, 0.68);
+  background: linear-gradient(180deg, rgba(161, 98, 7, 0.26), rgba(18, 11, 2, 0.95));
+  box-shadow: inset 0 1px 0 rgba(254, 249, 195, 0.3), 0 0 12px rgba(250, 204, 21, 0.16);
+}
+
+html[data-tier="pro"] .tier-trigger,
+html[data-tier="pro"] .btn.primary {
+  background:
+    linear-gradient(180deg, #fffbeb 0%, #fde047 20%, #eab308 65%, #a16207 100%);
+  color: #1c1202;
+  border: 1.5px solid #fef9c3;
+  box-shadow:
+    0 0 22px rgba(250, 204, 21, 0.58),
+    0 6px 16px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+html[data-tier="pro"] .tabbar {
+  background: linear-gradient(180deg, rgba(32, 20, 4, 0.94), rgba(10, 6, 1, 0.98));
+  border-top: 1.5px solid rgba(250, 204, 21, 0.58);
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.82), 0 -1px 16px rgba(250, 204, 21, 0.24);
+}
+
+/* ---------- 3) VIP / DIAMOND VIP — كريستال ألماسي داكن واضح القراءة ---------- */
+html[data-tier="vip"] body {
+  background:
+    radial-gradient(120% 48% at 50% -4%, rgba(186, 230, 253, 0.32), transparent 60%),
+    radial-gradient(85% 40% at 15% 22%, rgba(125, 211, 252, 0.16), transparent 64%),
+    linear-gradient(180deg, #09172a 0%, #050d1a 56%, #02060e 100%);
+  color: #f8fafc;
+}
+
+html[data-tier="vip"] .logo {
+  background: linear-gradient(180deg, #ffffff 0%, #e0f2fe 45%, #7dd3fc 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 12px rgba(186, 230, 253, 0.65));
+}
+
+html[data-tier="vip"] .icon-btn {
+  border: 1.2px solid rgba(224, 242, 254, 0.48);
+  background: linear-gradient(180deg, rgba(30, 48, 78, 0.72), rgba(7, 15, 29, 0.94));
+  box-shadow: 0 0 12px rgba(125, 211, 252, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+/* البطاقات الألماسية متعددة الأوجه */
 html[data-tier="vip"] .card,
 html[data-tier="vip"] .wc,
 html[data-tier="vip"] .round,
 html[data-tier="vip"] .total-card,
-html[data-tier="vip"] .match {
-  background-image:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, transparent 34%),
-    linear-gradient(225deg, rgba(125, 211, 252, 0.16) 0%, transparent 40%),
-    var(--vd-bg-card);
-  box-shadow: var(--vd-frame-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.72);
-}
-html[data-tier="vip"] .btn.primary,
-html[data-tier="vip"] .tier-trigger {
-  background-image:
-    linear-gradient(125deg, rgba(255, 255, 255, 0.62) 0%, transparent 30%, rgba(186, 230, 253, 0.42) 55%, transparent 76%, rgba(255, 255, 255, 0.58) 100%),
-    var(--vd-diamond-grad);
-  color: #050d1c;
-  border-color: #ffffff;
+html[data-tier="vip"] .match,
+html[data-tier="vip"] .form-card,
+html[data-tier="vip"] .pcard {
+  border-radius: var(--z-card-r);
+  border: 1.5px solid rgba(224, 242, 254, 0.78);
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, transparent 28%),
+    linear-gradient(225deg, rgba(125, 211, 252, 0.16) 0%, transparent 34%),
+    linear-gradient(315deg, rgba(224, 242, 254, 0.08) 0%, transparent 30%),
+    linear-gradient(180deg, rgba(16, 36, 62, 0.90) 0%, rgba(6, 14, 28, 0.96) 100%);
+  box-shadow:
+    0 0 0 1px rgba(186, 230, 253, 0.25),
+    0 0 22px rgba(125, 211, 252, 0.24),
+    0 10px 26px rgba(0, 0, 0, 0.74),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.58),
+    inset 0 0 20px rgba(125, 211, 252, 0.12);
 }
 
+html[data-tier="vip"] .wc-t,
+html[data-tier="vip"] .stat-box,
+html[data-tier="vip"] .stat {
+  border-radius: var(--z-box-r);
+  border: 1.2px solid rgba(224, 242, 254, 0.62);
+  background: linear-gradient(180deg, rgba(30, 58, 92, 0.42), rgba(6, 14, 28, 0.95));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 0 12px rgba(125, 211, 252, 0.16);
+}
+
+/* شريط VIP نادي الماسة — داكن زجاجي مع تباين ممتاز للنص الأبيض */
+html[data-tier="vip"] .tier-trigger {
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0%, rgba(125, 211, 252, 0.12) 45%, rgba(6, 15, 30, 0.95) 100%);
+  color: #f8fafc;
+  border: 1.5px solid rgba(224, 242, 254, 0.85);
+  box-shadow:
+    0 0 20px rgba(125, 211, 252, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+html[data-tier="vip"] .tier-trigger .tt-kicker,
+html[data-tier="vip"] .tier-trigger .tt-name,
+html[data-tier="vip"] .tier-trigger .tt-name b,
+html[data-tier="vip"] .tier-trigger .tt-count {
+  color: #f8fafc;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.72);
+}
+
+/* الأزرار الأساسية في VIP — كريستال أزرق جليدي واضح النص */
+html[data-tier="vip"] .btn.primary {
+  background:
+    linear-gradient(125deg, rgba(255, 255, 255, 0.28) 0%, transparent 32%, rgba(186, 230, 253, 0.18) 56%, transparent 78%),
+    linear-gradient(180deg, rgba(56, 189, 248, 0.52) 0%, rgba(14, 116, 144, 0.72) 52%, rgba(8, 28, 54, 0.96) 100%);
+  color: #f8fafc;
+  border: 1.5px solid rgba(224, 242, 254, 0.9);
+  box-shadow:
+    0 0 18px rgba(125, 211, 252, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  text-shadow: 0 1px 6px rgba(2, 6, 23, 0.7);
+}
+
+html[data-tier="vip"] .tabbar {
+  background: linear-gradient(180deg, rgba(10, 22, 42, 0.94), rgba(3, 8, 18, 0.98));
+  border-top: 1.5px solid rgba(224, 242, 254, 0.6);
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.84), 0 -1px 16px rgba(125, 211, 252, 0.26);
+}
+
+/* ---------- لمسة زجاجية مشتركة للشريط السفلي ---------- */
 .tabbar {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
