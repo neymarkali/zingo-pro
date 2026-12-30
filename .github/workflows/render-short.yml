@@ -1,0 +1,100 @@
+name: Render Short
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "Path to the short script JSON"
+        required: true
+        default: "youtube/script.json"
+  push:
+    paths:
+      - "youtube/script.json"
+      - "youtube/render_short.py"
+      - "youtube/make_videos.py"
+      - "youtube/make_thumbs.py"
+      - ".github/workflows/render-short.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Voice + captions + video
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Only the tools this job needs: ffmpeg (video/audio) and a Python stack
+      # (edge-tts for the voice, Pillow + arabic-reshaper + bidi for the frames).
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Install Python packages
+        run: |
+          python3 -m pip install --upgrade pip -q
+          python3 -m pip install -q \
+            "edge-tts==7.4.3" \
+            pillow \
+            numpy \
+            arabic-reshaper \
+            python-bidi
+
+      - name: Verify tools
+        run: |
+          set -euo pipefail
+          for tool in ffmpeg ffprobe edge-tts python3; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::Missing required tool: $tool"
+              exit 1
+            fi
+          done
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+          edge-tts --version
+          python3 -c "import edge_tts, PIL, numpy, arabic_reshaper, bidi; print('python packages OK')"
+          test -f youtube/fonts/NotoKufiArabic.ttf || { echo "::error::Arabic font missing"; exit 1; }
+          echo "verification passed"
+
+      - name: Render short
+        run: |
+          SCRIPT="${{ inputs.script || 'youtube/script.json' }}"
+          echo "script: $SCRIPT"
+          python3 youtube/render_short.py --script "$SCRIPT" --out build
+
+      - name: Verify outputs
+        run: |
+          set -euo pipefail
+          for f in build/voiceover_final.mp3 build/captions.srt build/output_short.mp4; do
+            test -s "$f" || { echo "::error::Missing output $f"; exit 1; }
+            echo "OK $f ($(du -h "$f" | cut -f1))"
+          done
+          ffprobe -v error -select_streams v:0 \
+            -show_entries stream=width,height,r_frame_rate,codec_name \
+            -of default=nw=1 build/output_short.mp4
+          SIZE="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 build/output_short.mp4)"
+          FPS="$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 build/output_short.mp4)"
+          [ "$SIZE" = "1080,1920" ] || { echo "::error::Bad size $SIZE"; exit 1; }
+          [ "$FPS" = "30/1" ] || { echo "::error::Bad fps $FPS"; exit 1; }
+          echo "output is 1080x1920 @ 30 fps"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: short-output
+          path: |
+            build/voiceover_final.mp3
+            build/captions.srt
+            build/output_short.mp4
+          if-no-files-found: error
+          retention-days: 14
